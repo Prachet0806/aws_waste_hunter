@@ -124,7 +124,7 @@ def test_elb_gateway_skipped(monkeypatch):
     assert elb_scanner.scan_unused_elb() == []
 
 
-def test_live_failure_falls_back_to_static_without_poisoning(monkeypatch):
+def test_live_failure_stays_unknown_without_static_fallback(monkeypatch):
     monkeypatch.setenv("PRICING_MODE", "live")
     estimator._PRICE_CACHE.clear()
 
@@ -138,10 +138,9 @@ def test_live_failure_falls_back_to_static_without_poisoning(monkeypatch):
     )
     # Force all live fetchers to fail via client error.
     price = estimator.get_price("EBS", "us-east-1", "live", volume_type="gp3")
-    assert price == pytest.approx(0.10)
-    # Live key must NOT be cached as a success; static fallback key should be.
-    assert not any(str(k).startswith("live:") for k in estimator._PRICE_CACHE)
-    assert any(str(k).startswith("static:") for k in estimator._PRICE_CACHE)
+    assert price is None
+    assert estimator.get_price("EBS", "us-east-1", "live", volume_type="gp3") is None
+    assert not estimator._PRICE_CACHE
 
 
 def test_gateway_priced_at_alb_rate(monkeypatch):

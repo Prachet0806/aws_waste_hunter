@@ -1,5 +1,25 @@
 # Remediation implementation and release evidence
 
+## A1-A5 qualification status (2026-11-03)
+
+The architecture remains the Lambda/Step Functions/DynamoDB/S3/SNS/CloudWatch pipeline.
+The current source now makes run-level `discovery_complete` and scanner coverage explicit,
+keeps failed live Pricing API lookups unpriced, records catalog rate evidence, and includes
+an opt-in multi-region sandbox release test. These changes have not been deployed to AWS.
+
+| Phase | Local mechanism | Sandbox evidence still required |
+| --- | --- | --- |
+| A1 discovery | SDK paginator contract tests, per-operation failures, run-level completeness, direct inventory comparison in release test | Run each supported path in empty, populated, many-resource, restricted and inaccessible-region accounts; inspect throttling, limits and unsupported-resource notes. One stack scans one region. |
+| A2 cost | Live catalog default, no silent static fallback, SKU/rate/unit/time provenance, separate estimated subtotal and realized savings language | Compare representative SKUs and components with current Pricing API responses and Cost Explorer or CUR for the same period; record commitment, usage, tax and allocation differences. Snapshot incremental bytes and unsupported configurations remain unknown. |
+| A3 orchestration | Conditional leases, retries, duplicate keys, partial finalizer and delivery error tests; release test aborts one execution and redrives | Observe Lambda timeout, throttling, S3 and SNS fault cases in sandbox, including alarms and manifest accuracy. |
+| A4 security/ops | Distinct runtime roles, encrypted bucket/table, retention, log groups, alarms and runbook; separate account-wide sandbox cost anomaly template | Review deployed IAM simulation, deployment-role separation, KMS/bucket/table configuration, account isolation, subscribers and alarms. Deploy the anomaly template once in a dedicated account and verify receipt. Shared accounts need billing-owned application allocation. |
+| A5 deployment | Opt-in test checks three consecutive full scans including recovery and at least two regions against direct inventory APIs | Dedicated account, Linux SAM build, deployment, stable fixtures and actual test results. Repeat at declared fleet size and in restricted/throttled scenarios. |
+
+Release requires three consecutive full scans with complete, independently checked output,
+including the recovery run. No local test count, source review or synthetic fault can replace
+that account-level evidence. `pricing_verified` is a strict catalog-evidence indicator;
+configured deployment rates and illustrative static rates need independent billing evidence.
+
 The source implements the audit remediation: structured scan evidence, timestamped metric
 aggregation, conservative snapshot/EBS/LB classification, explicit unknown costs, complete
 archives, conditional stage leases, isolated Standard workflow tasks, scoped infrastructure,
@@ -29,6 +49,16 @@ CI defines those build/import checks; its remote execution has not been verified
   SAM build, remote CI, or AWS deployment result is claimed by this run.
 - Earlier counts and checks above are historical evidence from 2026-10-14, not a
   substitute for current CI or staging evidence.
+
+## Current local verification (2026-11-03)
+
+- Python 3.12.12 in an isolated workspace virtual environment: 311 tests passed;
+  two opt-in AWS tests skipped. Combined statement/branch coverage was 83.89%, above
+  the enforced 80% gate.
+- Ruff correctness checks and formatting passed for changed Python files;
+  `git diff --check` passed.
+- No AWS profile was configured in this workspace. The release test, Linux SAM build,
+  CloudFormation validation, hosted CI and live-account checks were not run.
 
 ## Follow-up review items
 

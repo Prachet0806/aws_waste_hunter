@@ -252,6 +252,8 @@ class TestHandlerIntegration:
         assert (
             result["status"] == "partial"
         )  # Empty mocks do not attest to complete discovery.
+        assert result["discovery_complete"] is False
+        assert result["discovery_coverage"]["complete_scanners"] == 0
         assert result["resources"] == 0
         assert result["monthly_waste"] == 0
         assert result["scan_errors"] == 0

@@ -12,7 +12,7 @@ from delivery.s3_archiver import archive_json, archive_report
 from delivery.sns_sender import send_report
 from reporting.report_builder import build_notification, build_report
 from scanner.ebs_scanner import scan_unattached_ebs
-from scanner.ec2_scanner import get_no_metrics_count, scan_idle_ec2
+from scanner.ec2_scanner import scan_idle_ec2
 from scanner.eip_scanner import scan_unattached_eips
 from scanner.elb_scanner import scan_unused_elb
 from scanner.rds_idle_scanner import scan_idle_rds
@@ -32,17 +32,17 @@ DEFAULT_MAX_WORKERS = 4
 
 def scanners():
     return [
-        (name, globals()[name])
-        for name in (
-            "scan_unattached_ebs",
-            "scan_idle_ec2",
-            "scan_unused_elb",
-            "scan_stopped_rds",
-            "scan_idle_rds",
-            "scan_unattached_eips",
-            "scan_orphaned_snapshots",
-        )
+        ("scan_unattached_ebs", scan_unattached_ebs),
+        ("scan_idle_ec2", scan_idle_ec2),
+        ("scan_unused_elb", scan_unused_elb),
+        ("scan_stopped_rds", scan_stopped_rds),
+        ("scan_idle_rds", scan_idle_rds),
+        ("scan_unattached_eips", scan_unattached_eips),
+        ("scan_orphaned_snapshots", scan_orphaned_snapshots),
     ]
+
+
+EXPECTED_SCANNERS = tuple(name for name, _ in scanners())
 
 
 def _get_waste_alert_threshold():
@@ -189,6 +189,12 @@ def _overall_status(
 
 
 def finalize(results, config, account_id, run_id, deadline=float("inf"), durable=True):
+    outcomes = {r.get("scanner"): r for r in results}
+    discovery_complete = (
+        len(results) == len(EXPECTED_SCANNERS)
+        and set(outcomes) == set(EXPECTED_SCANNERS)
+        and all(r.get("discovery_complete") is True for r in results)
+    )
     scan_errors = [e for r in results for e in r.get("errors", [])]
     delivery_errors = []
     successes = sum(r["status"] != "failed" for r in results)
@@ -232,7 +238,11 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
             r.get("monthly_cost") is None or not r["pricing"]["complete"]
             for r in estimated
         )
-        partial = any(r["status"] != "complete" for r in results) or bool(unpriced)
+        partial = (
+            not discovery_complete
+            or any(r["status"] != "complete" for r in results)
+            or bool(unpriced)
+        )
         result = {
             "schema_version": 2,
             "run_id": run_id,
@@ -246,6 +256,15 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
                 r.get("monthly_cost") is not None for r in estimated
             ),
             "inventory_resources": len(inventory),
+            "discovery_complete": discovery_complete,
+            "discovery_coverage": {
+                "expected_scanners": len(EXPECTED_SCANNERS),
+                "reported_scanners": len(results),
+                "complete_scanners": sum(
+                    r.get("discovery_complete") is True for r in results
+                ),
+                "missing_scanners": sorted(set(EXPECTED_SCANNERS) - set(outcomes)),
+            },
             "no_metrics": sum(
                 any(
                     word in s["reason"].lower()
@@ -255,6 +274,14 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
                 for s in r.get("skip_reasons", [])
             ),
             "skipped_resources": sum(len(r.get("skip_reasons", [])) for r in results),
+            "unsupported_resources": sum(
+                r.get("unsupported_resources", 0) for r in results
+            ),
+            "failed_discovery_operations": {
+                r["scanner"]: r.get("failed_operations", [])
+                for r in results
+                if r.get("failed_operations")
+            },
             "pricing_fallbacks": sum(
                 any("fallback" in n for n in r["pricing"]["notes"]) for r in estimated
             ),
@@ -262,6 +289,18 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
             "financial_basis": "priced-list-price-subtotal",
             "unpriced_resources": unpriced,
             "pricing_complete": not unpriced and total is not None,
+            "pricing_verified": all(
+                row["pricing"].get("source") == "live-catalog"
+                and row["pricing"].get("rate_evidence")
+                and len(row["pricing"].get("components", []))
+                == len(row["pricing"]["rate_evidence"])
+                and all(
+                    evidence.get("sku") and evidence.get("observed_at")
+                    for evidence in row["pricing"]["rate_evidence"]
+                )
+                for row in estimated
+            )
+            and total is not None,
             "high_waste": total >= config.threshold
             if total is not None and (total >= config.threshold or not partial)
             else None,
@@ -280,7 +319,7 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
             )
             report = (
                 f"Run: {run_id}; scope: {account_id}/{config.region}\n"
-                f"Discovery/analysis status: {result['status']}; unpriced: {unpriced}\n"
+                f"Discovery/analysis status: {result['status']}; discovery complete: {discovery_complete}; unpriced: {unpriced}\n"
                 f"Scanner outcomes: {result['scanner_outcomes']}\n\n" + report
             )
         except Exception as exc:

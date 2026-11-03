@@ -61,6 +61,16 @@ def test_scan_operation_details_are_explicit_and_failed_calls_stay_incomplete():
     assert result["operation_details"]["describe_volumes"]["status"] == "failed"
 
 
+def test_missing_required_discovery_path_is_incomplete():
+    scope = ScanContext("scan_unattached_ebs", Config.load())
+    scope.operation("describe_instances", "running")
+    scope.operation("describe_instances", "complete")
+    result = scope.result([], 0)
+    assert result["discovery_complete"] is False
+    assert result["failed_operations"] == ["describe_volumes"]
+    assert result["operation_details"]["describe_volumes"]["status"] == "not_attempted"
+
+
 def test_inventory_covers_active_instances_and_tag_updates():
     scope = ScanContext("inventory", Config.load(), "123456789012")
     tracked = TrackedClient(Mock(), scope)

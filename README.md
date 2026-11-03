@@ -35,6 +35,8 @@ Scope is one account and configured region. Inventory compliance includes active
 returned by these discovery operations, not all AWS services. Failed tag retrieval is
 unassessed rather than a missing-tag violation. Discovery completeness and unknown costs
 are always separate from zero findings.
+For multi-region qualification, deploy the same staging stack in each region and verify
+each regional execution. A single execution does not claim account-wide coverage.
 
 ## Financial interpretation
 
@@ -45,6 +47,9 @@ threshold cannot establish low waste when coverage or pricing is incomplete; `hi
 is then null. No usable scan/estimation produces a null subtotal.
 
 Static defaults are illustrative approximations, not dated current regional quotes.
+The SAM stack defaults to live catalog pricing. A failed live lookup remains unpriced;
+it never substitutes the illustrative static table. Static mode is an explicit local or
+demo setting and cannot satisfy the release pricing-evidence gate.
 Unknown EC2 types are unpriced. Live catalog prices require an unambiguous SKU/unit match.
 Linux/shared/on-demand EC2 and supported single-AZ RDS engines form the compute baseline.
 Aurora, Multi-AZ and unsupported configurations remain explicitly unpriced until a
@@ -128,6 +133,13 @@ Version 2 results preserve compatible legacy field names while correcting their 
 - inventory_resources and compliance assessed/unassessed counts describe the denominator.
 - no_metrics covers missing metric evidence; skipped_resources includes intentional exclusions.
 - scanner_outcomes records every requested scanner.
+- discovery_complete and discovery_coverage expose full scanner coverage at run level;
+  a missing, failed or incomplete scanner makes the run partial.
+- failed_discovery_operations is separate from unsupported_resources; operation_details
+  includes attempt and page counts so partial pagination remains inspectable.
+- pricing.rate_evidence records the catalog SKU, rate code, unit, effective date,
+  observation time, region and price-defining attributes when available.
+  pricing_verified requires live catalog evidence for every priced component.
 - archive_uri points to the actual full report; delivery records archive/notification outcomes.
 
 Scheduled invocation returns `accepted`, run_id and execution_arn, not a final report.
@@ -180,4 +192,26 @@ python -m pytest -m staging -o addopts=
 Live deployment, workload-specific pricing, Linux packaging and a complete weekly
 observation cycle must be verified before production promotion. Source tests do not
 prove AWS permissions, subscriber receipt, real workload classification or realized savings.
+The opt-in release gate in `tests/integration/test_release_gate.py` checks three
+consecutive full runs after one intentional aborted execution and fresh redrive, plus
+one full run in each additional region. It compares inventory with direct AWS API reads.
+It requires the same named staging stack in at least two regions of a dedicated account:
+
+```bash
+export AWS_RELEASE_GATE_ENABLED=true
+export STAGING_ACCOUNT_ID=<dedicated-sandbox-account>
+export STAGING_STACK_NAME=<staging-stack-name>
+export STAGING_REGIONS=us-east-1,ap-south-1
+python -m pytest tests/integration/test_release_gate.py -m staging -o addopts=
+```
+
+Freeze sandbox resource changes during this check. A passing result covers those regions
+and the observed resources only; see `NEXT_STEPS_PLAN.md` for fault, billing and security
+checks that still require separate evidence.
+`infra/cost-anomaly-sandbox.yaml` is a separate, account-wide Cost Anomaly Detection
+monitor for a sandbox dedicated to this application. Deploy it once with a billing
+operator email using a billing/deployment role, then verify alert receipt. It monitors
+all services in that account, so it must not be called application-only monitoring in a
+shared account. A shared-account rollout needs an activated application cost-allocation
+tag or cost category and a management-account monitor configured by the billing owner.
 Slack is not a supported direct transport in this release; SNS email is supported.

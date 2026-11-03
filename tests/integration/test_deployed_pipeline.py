@@ -46,7 +46,22 @@ def test_staging_execution_and_event_idempotency():
     result = json.loads(execution["output"])
     assert result["schema_version"] == 2
     assert len(result["scanner_outcomes"]) == 7
+    assert result["discovery_complete"] is True, result["discovery_coverage"]
+    assert result["discovery_coverage"]["complete_scanners"] == 7
+    assert result["pricing_complete"] is True
+    assert result["pricing_verified"] is True
+    assert result["status"] == "ok"
     assert result["delivery"]["archive"] and result["delivery"]["notification"]
     uri = result["archive_uri"].removeprefix("s3://")
     bucket, key = uri.split("/", 1)
-    session.client("s3").head_object(Bucket=bucket, Key=key)
+    s3 = session.client("s3")
+    s3.head_object(Bucket=bucket, Key=key)
+    base = key.rsplit("/", 1)[0]
+    with s3.get_object(Bucket=bucket, Key=base + "/manifest.json")["Body"] as body:
+        manifest = json.load(body)
+    with s3.get_object(Bucket=bucket, Key=base + "/findings.json")["Body"] as body:
+        findings = json.load(body)
+    assert manifest["result"]["run_id"] == result["run_id"]
+    assert manifest["result"]["discovery_complete"] is True
+    assert len(findings["scanners"]) == 7
+    assert len(findings["findings"]) == result["resources"]

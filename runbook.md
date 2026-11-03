@@ -33,6 +33,12 @@ Confirm HealthEmail and ReportEmail subscriptions and exercise each alarm in sta
 A disabled schedule can produce the missing-completion alarm; suppress that alarm during
 approved maintenance rather than silently considering the pipeline healthy.
 
+For a dedicated sandbox account, deploy `infra/cost-anomaly-sandbox.yaml` once with a
+billing/deployment role and an operator email. Confirm the subscription and inspect
+detected anomalies in Cost Explorer after spend accrues. This service monitor covers the
+whole account; in a shared account the billing owner must use an activated application
+cost-allocation tag or cost category to isolate this pipeline's spend.
+
 ## Partial and failed runs
 
 1. Inspect scanner_outcomes and errors in findings.json and immutable attempt artifacts.

@@ -41,6 +41,9 @@ class TrackedPaginator:
                 except StopIteration:
                     break
                 context.check()
+                context.operation_details[operation]["pages"] = (
+                    context.operation_details[operation].get("pages", 0) + 1
+                )
                 self.client.capture(operation, page)
                 yield page
             context.operation(operation, "complete")

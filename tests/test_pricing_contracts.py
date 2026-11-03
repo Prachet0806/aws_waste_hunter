@@ -111,6 +111,68 @@ def test_product_pagination_complete_or_explicitly_unknown(monkeypatch):
     assert e._query_products("AmazonEC2", [], max_pages=1)["Incomplete"]
 
 
+def test_live_price_requires_complete_catalog_and_records_sku(monkeypatch):
+    catalog = {
+        "product": {"sku": "SKU-123"},
+        "terms": {
+            "OnDemand": {
+                "offer": {
+                    "effectiveDate": "2026-01-01T00:00:00Z",
+                    "priceDimensions": {
+                        "rate": {
+                            "rateCode": "SKU-123.offer.rate",
+                            "unit": "Hrs",
+                            "pricePerUnit": {"USD": "0.10"},
+                        }
+                    },
+                }
+            }
+        },
+    }
+    client = Mock(get_products=Mock(return_value={"PriceList": [catalog]}))
+    monkeypatch.setattr(e, "_get_pricing_client", lambda: client)
+    assert e.get_price("EC2", "us-east-1", "live", instance_type="t3.micro") == 0.10
+    assert e.PRICE_EVIDENCE.get()["sku"] == "SKU-123"
+    assert e.PRICE_EVIDENCE.get()["observed_at"]
+    client.get_products.return_value = {"PriceList": [catalog], "NextToken": "more"}
+    e.clear_price_cache()
+    assert e.get_price("EC2", "us-east-1", "live", instance_type="t3.micro") is None
+
+
+def test_estimate_carries_catalog_rate_evidence(monkeypatch):
+    catalog = {
+        "product": {"sku": "SKU-EIP"},
+        "terms": {
+            "OnDemand": {
+                "offer": {
+                    "effectiveDate": "2026-01-01T00:00:00Z",
+                    "priceDimensions": {
+                        "rate": {
+                            "rateCode": "SKU-EIP.offer.rate",
+                            "unit": "Hrs",
+                            "pricePerUnit": {"USD": "0.005"},
+                        }
+                    },
+                }
+            }
+        },
+    }
+    monkeypatch.setenv("PRICING_MODE", "live")
+    monkeypatch.setattr(
+        e,
+        "_get_pricing_client",
+        lambda: Mock(get_products=Mock(return_value={"PriceList": [catalog]})),
+    )
+    rows, total = e.estimate_monthly_waste(
+        [{"type": "EIP", "id": "eipalloc-one", "region": "us-east-1"}]
+    )
+    assert total == 3.65
+    evidence = rows[0]["pricing"]["rate_evidence"][0]
+    assert evidence["sku"] == "SKU-EIP"
+    assert evidence["region"] == "us-east-1"
+    assert evidence["observed_at"]
+
+
 def test_supported_rds_configuration_required(monkeypatch):
     client = Mock()
     monkeypatch.setattr(e, "_get_pricing_client", lambda: client)

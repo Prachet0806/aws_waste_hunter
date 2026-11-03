@@ -1,0 +1,39 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Account-wide service cost anomaly alerts for a dedicated Waste Hunter sandbox
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Billing operator address for daily anomaly alerts
+  MinimumImpactUSD:
+    Type: Number
+    Default: 5
+    MinValue: 0
+Resources:
+  ServiceCostMonitor:
+    Type: AWS::CE::AnomalyMonitor
+    Properties:
+      MonitorName:
+        Fn::Sub: ${AWS::StackName}-services
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+  CostAlertSubscription:
+    Type: AWS::CE::AnomalySubscription
+    Properties:
+      SubscriptionName:
+        Fn::Sub: ${AWS::StackName}-daily
+      Frequency: DAILY
+      ThresholdExpression:
+        Fn::Sub: '{"Dimensions":{"Key":"ANOMALY_TOTAL_IMPACT_ABSOLUTE","Values":["${MinimumImpactUSD}"],"MatchOptions":["GREATER_THAN_OR_EQUAL"]}}'
+      MonitorArnList:
+      - Ref: ServiceCostMonitor
+      Subscribers:
+      - Type: EMAIL
+        Address:
+          Ref: AlertEmail
+Outputs:
+  MonitorArn:
+    Value:
+      Ref: ServiceCostMonitor
+  SubscriptionArn:
+    Value:
+      Ref: CostAlertSubscription

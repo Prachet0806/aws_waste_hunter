@@ -81,6 +81,7 @@ def test_pagination_failure_keeps_inventory_but_marks_incomplete():
             list(tracked.get_paginator("describe_volumes").paginate())
     result = scope.result([], 1)
     assert result["discovered_count"] == 1 and not result["discovery_complete"]
+    assert result["operation_details"]["describe_volumes"]["pages"] == 1
     assert result["errors"][0]["code"] == "UnauthorizedOperation"
 
 

@@ -6,6 +6,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 CURRENT = ContextVar("scan_context", default=None)
+REQUIRED_DISCOVERY = {
+    "scan_unattached_ebs": ("describe_instances", "describe_volumes"),
+    "scan_idle_ec2": ("describe_instances",),
+    "scan_unused_elb": ("describe_load_balancers",),
+    "scan_stopped_rds": ("describe_db_clusters", "describe_db_instances"),
+    "scan_idle_rds": ("describe_db_instances",),
+    "scan_unattached_eips": ("describe_addresses",),
+    "scan_orphaned_snapshots": ("describe_images", "describe_snapshots"),
+}
 
 
 @dataclass
@@ -101,6 +110,11 @@ class ScanContext:
         self.inventory[key] = resource
 
     def result(self, findings, elapsed):
+        for name in REQUIRED_DISCOVERY.get(self.scanner, ()):
+            if name not in self.operations:
+                self.operation(
+                    name, "not_attempted", "required discovery API not called"
+                )
         complete = (
             bool(self.operations) and not self.errors and all(self.operations.values())
         )
@@ -120,9 +134,15 @@ class ScanContext:
             "evaluated_count": max(0, len(self.inventory) - len(self.skips)),
             "skipped_count": len(self.skips),
             "skip_reasons": self.skips,
+            "unsupported_resources": sum(
+                s["reason"].startswith("unsupported ") for s in self.skips
+            ),
             "errors": self.errors,
             "operations": self.operations,
             "operation_details": self.operation_details,
+            "failed_operations": sorted(
+                name for name, ok in self.operations.items() if ok is not True
+            ),
             "duration": elapsed,
         }
 

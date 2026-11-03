@@ -1,11 +1,10 @@
-from contextvars import ContextVar
-
-PRICE_SOURCE = ContextVar("price_source", default="unknown")
 import json
 import logging
 import math
 import os
 import time
+from contextvars import ContextVar
+from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 import boto3
@@ -16,10 +15,12 @@ from utils.schema import field as schema_field
 from utils.schema import resource_identity
 
 logger = logging.getLogger(__name__)
+PRICE_SOURCE = ContextVar("price_source", default="unknown")
+PRICE_EVIDENCE = ContextVar("price_evidence", default=None)
 
 HOURS_PER_MONTH = 730
 CACHE_TTL = 3600  # 1 hour cache TTL for live prices
-STATIC_CACHE_TTL = 86400 * 7  # 7 days for static fallback entries
+STATIC_CACHE_TTL = 86400 * 7  # 7 days for explicit illustrative static mode
 MAX_CACHE_SIZE = 1000  # Maximum cache entries
 DEFAULT_EC2_FALLBACK = 50.0  # $/month fallback for unknown EC2 instance types
 
@@ -231,6 +232,7 @@ def _cache_price(key, price, ttl=None, namespace=None):
         "price": price,
         "timestamp": time.time(),
         "ttl": ttl or CACHE_TTL,
+        "evidence": PRICE_EVIDENCE.get() if namespace == "live" else None,
     }
 
 
@@ -256,16 +258,14 @@ def _get_static_fallback(resource_type, **kwargs):
 
 def get_price(resource_type, region, pricing_mode=None, **kwargs):
     """
-    Get price with fallback chain: live cache -> live API -> static cache -> static config.
-
-    Decision 2: live is primary when PRICING_MODE=live; static is the cached
-    fallback, stored under separate cache keys so a transient live failure
-    never poisons future live lookups.
+    Get an observed catalog rate in live mode or an illustrative static rate.
+    A failed live lookup stays unknown; static prices cannot silently replace it.
 
     Returns price per unit (hourly for EC2/ELB, per-GB-month for EBS/SNAPSHOT,
     monthly for RDS/EIP), or None for unknown resource types.
     """
     PRICE_SOURCE.set("unknown")
+    PRICE_EVIDENCE.set(None)
     if pricing_mode is None:
         pricing_mode = os.environ.get("PRICING_MODE", "static").lower()
 
@@ -306,6 +306,7 @@ def get_price(resource_type, region, pricing_mode=None, **kwargs):
             cached = _PRICE_CACHE[live_key]
             if time.time() - cached.get("timestamp", 0) < CACHE_TTL:
                 PRICE_SOURCE.set("live-catalog")
+                PRICE_EVIDENCE.set(cached.get("evidence"))
                 return cached.get("price")
 
         live_price = None
@@ -346,15 +347,30 @@ def get_price(resource_type, region, pricing_mode=None, **kwargs):
         ):
             live_price = None
         if live_price is not None:
+            evidence = PRICE_EVIDENCE.get() or {}
+            PRICE_EVIDENCE.set(
+                {
+                    **evidence,
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "region": region,
+                    "resource_type": resource_type,
+                    "attributes": kwargs,
+                }
+            )
             _cache_price(key, live_price, ttl=CACHE_TTL, namespace="live")
             PRICE_SOURCE.set("live-catalog")
             return live_price
         _FAILURE_CACHE[str(key)] = time.monotonic() + 30
         logger.info(
-            f"Live pricing unavailable for {resource_type}, falling back to static"
+            "Live pricing unavailable for %s; leaving rate unknown", resource_type
         )
+        return None
 
-    # Static path (also used in static mode): static cache -> config.
+    if pricing_mode == "live":
+        # A recent failed lookup also remains unknown. Never enter static mode.
+        return None
+
+    # Explicit static mode: static cache -> illustrative config.
     static_key = f"static:{key}"
     if static_key in _PRICE_CACHE:
         cached = _PRICE_CACHE[static_key]
@@ -410,6 +426,7 @@ def _extract_price_per_unit(pricing_response, allowed_units=None):
         return None
     units = set(allowed_units or ("Hrs", "GB-Mo", "GB-Month", "GB-Months"))
     prices = set()
+    evidence = []
     for item in (pricing_response or {}).get("PriceList", []) or []:
         try:
             data = json.loads(item) if isinstance(item, str) else item
@@ -422,9 +439,22 @@ def _extract_price_per_unit(pricing_response, allowed_units=None):
                     if not math.isfinite(value) or value < 0:
                         return None
                     prices.add(value)
+                    evidence.append(
+                        {
+                            "sku": data.get("product", {}).get("sku")
+                            or data.get("sku"),
+                            "rate_code": dim.get("rateCode"),
+                            "unit": dim.get("unit"),
+                            "effective_date": offer.get("effectiveDate"),
+                        }
+                    )
         except (ValueError, TypeError, AttributeError):
             continue
-    return prices.pop() if len(prices) == 1 else None
+    if len(prices) == 1 and len({str(e) for e in evidence}) == 1:
+        PRICE_EVIDENCE.set(evidence[0])
+        return prices.pop()
+    PRICE_EVIDENCE.set(None)
+    return None
 
 
 def _query_products(service_code, filters, max_pages=3):
@@ -455,11 +485,10 @@ def _get_ec2_hourly_price(instance_type, region):
     if not location or not instance_type:
         return None
 
-    pricing = _get_pricing_client()
     try:
-        response = pricing.get_products(
-            ServiceCode="AmazonEC2",
-            Filters=[
+        response = _query_products(
+            "AmazonEC2",
+            [
                 {"Type": "TERM_MATCH", "Field": "location", "Value": location},
                 {"Type": "TERM_MATCH", "Field": "instanceType", "Value": instance_type},
                 {"Type": "TERM_MATCH", "Field": "operatingSystem", "Value": "Linux"},
@@ -472,7 +501,6 @@ def _get_ec2_hourly_price(instance_type, region):
                     "Value": "No License required",
                 },
             ],
-            MaxResults=1,
         )
         return _extract_price_per_unit(response, ("Hrs",))
     except Exception as e:

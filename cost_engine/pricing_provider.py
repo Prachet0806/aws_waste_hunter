@@ -1,6 +1,7 @@
 """Billable-component estimates; unknown values never become fabricated savings."""
 
 import math
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from utils.schema import field
@@ -14,7 +15,9 @@ def estimate(resource, mode, lookup, config):
         "complete": True,
         "currency": "USD",
         "basis": "list-price-opportunity-not-realized-savings",
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "components": [],
+        "rate_evidence": [],
         "notes": [],
     }
     if not region:
@@ -37,8 +40,15 @@ def estimate(resource, mode, lookup, config):
 
         live = estimator.PRICE_SOURCE.get() == "live-catalog"
         info["source"] = "live-catalog" if live else "static-approximation"
-        if mode == "live" and not live:
-            info["notes"].append("live lookup unavailable; static fallback")
+        info["rate_evidence"].append(
+            {
+                "price_type": price_type,
+                "source": info["source"],
+                "region": region,
+                "attributes": kwargs,
+                **(estimator.PRICE_EVIDENCE.get() or {}),
+            }
+        )
         return Decimal(str(value))
 
     def component(name, quantity, rate, unit):
