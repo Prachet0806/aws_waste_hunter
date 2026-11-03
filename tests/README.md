@@ -1,7 +1,7 @@
 # Verification
 
 Unit and SDK-contract tests are offline. An autouse fixture blocks sockets, supplies dummy
-credentials and resets compatibility/cache state. botocore Stubber validates actual operation
+credentials and resets pricing/cache state. botocore Stubber validates actual operation
 models. Metric fixtures carry real timestamped histories; short/missing histories are tested
 as insufficient evidence. Regression tests cover the audit's classification, pricing, status,
 archive, size-accounting, identity, lease and workflow failures.
@@ -22,11 +22,13 @@ Coverage includes runtime modules and orchestration. It excludes dependency/tool
 not difficult live-pricing code. Price catalog behavior is verified with controlled product
 responses; real regional catalog/IAM behavior remains a staging gate.
 
-Deployed tests require AWS_INTEGRATION_ENABLED=true, STAGING_ACCOUNT_ID, STAGING_REGION and
-STARTER_FUNCTION_NAME containing staging. They verify caller identity before invocation and
-can write S3/run records and publish SNS through the deployed pipeline. They do not create
-workload fixtures or delete resources. Run explicitly with `python -m pytest -m staging`.
-The staging marker bypasses dummy credential/socket fixtures only for opt-in tests.
+Deployed smoke tests require AWS_INTEGRATION_ENABLED=true, STAGING_ACCOUNT_ID, STAGING_REGION
+and STARTER_FUNCTION_NAME containing staging. The separate release gate also requires
+AWS_RELEASE_GATE_ENABLED=true and its sandbox variables, including STAGING_REGIONS. Both
+verify caller identity before invocation and can write S3/run records and publish SNS through
+the deployed pipeline. The release gate aborts one test execution; it does not create workload
+fixtures or delete resources. Run explicitly with `python -m pytest -m staging`. The staging
+marker bypasses dummy credential/socket fixtures only for opt-in tests.
 
 Infrastructure checks: cfn-lint infra/template.yaml and sam validate --lint. Container build:
 sam build --use-container --template-file infra/template.yaml. Inspect the resulting artifact

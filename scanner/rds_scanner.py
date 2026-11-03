@@ -1,9 +1,10 @@
 # scanner/rds_scanner.py
 import logging
 
+from scanner.rds_tags import fetch_tags
 from utils.aws_factory import get_client
-from utils.aws_helpers import get_region_from_az, normalize_tags, safe_get_first
-from utils.scan_context import CURRENT, record_error
+from utils.aws_helpers import get_region_from_az, safe_get_first
+from utils.scan_context import CURRENT
 from utils.schema import build_resource
 
 logger = logging.getLogger(__name__)
@@ -19,26 +20,6 @@ def _get_rds_client():
     if _rds_client is None:
         _rds_client = get_client("rds")
     return _rds_client
-
-
-def _get_batch_tags(arns):
-    """Batch fetch tags for multiple RDS resources (fail-open per ARN)."""
-    rds = _get_rds_client()
-    tag_map = {}
-
-    for arn in arns or []:
-        if not arn:
-            continue
-        try:
-            response = rds.list_tags_for_resource(ResourceName=arn)
-            tags = response.get("TagList", []) or []
-            tag_map[arn] = normalize_tags(tags, source=f"rds:{arn}")
-        except Exception as e:
-            record_error("rds-tags", e)
-            logger.warning(f"Error fetching tags for {arn}: {e}")
-            tag_map[arn] = {}
-
-    return tag_map
 
 
 def scan_stopped_rds():
@@ -74,7 +55,7 @@ def scan_stopped_rds():
             cluster_arns = [
                 c.get("DBClusterArn") for c in stopped_clusters if c.get("DBClusterArn")
             ]
-            cluster_tag_map = _get_batch_tags(cluster_arns)
+            cluster_tag_map = fetch_tags(rds, cluster_arns)
 
             for c in stopped_clusters:
                 az_list = c.get("AvailabilityZones", []) or []
@@ -124,7 +105,7 @@ def scan_stopped_rds():
             instance_arns = [
                 i.get("DBInstanceArn") for i in standalone if i.get("DBInstanceArn")
             ]
-            instance_tag_map = _get_batch_tags(instance_arns)
+            instance_tag_map = fetch_tags(rds, instance_arns)
 
             for i in standalone:
                 az = i.get("AvailabilityZone", "") or ""

@@ -3,6 +3,8 @@ from datetime import timedelta
 import pytest
 
 from scanner import ec2_scanner
+from utils.config import Config
+from utils.scan_context import ScanContext, activate
 
 
 class FakeEC2Paginator:
@@ -269,37 +271,52 @@ def test_scan_idle_ec2_no_metrics(monkeypatch):
     fake_ec2 = FakeEC2Client(reservations_data)
     fake_cw = FakeCloudwatchClient({"i-new": None})
 
-    monkeypatch.setattr(ec2_scanner, "_ec2_client", fake_ec2)
-    monkeypatch.setattr(ec2_scanner, "_cloudwatch_client", fake_cw)
+    monkeypatch.setattr(ec2_scanner, "_get_ec2_client", lambda: fake_ec2)
+    monkeypatch.setattr(ec2_scanner, "_get_cloudwatch_client", lambda: fake_cw)
     monkeypatch.setenv("CPU_THRESHOLD", "2")
     ec2_scanner.CPU_THRESHOLD = None
     ec2_scanner.NETWORK_THRESHOLD = None
 
-    results = ec2_scanner.scan_idle_ec2()
+    scope = ScanContext("scan_idle_ec2", Config.load())
+    with activate(scope):
+        results = ec2_scanner.scan_idle_ec2()
 
     assert len(results) == 0
-    assert ec2_scanner.get_no_metrics_count() == 1
+    assert any(s["resource_id"] == "i-new" for s in scope.skips)
 
 
-def test_get_no_metrics_count_reset(monkeypatch):
-    """Test that no_metrics count resets between scans."""
+def test_scan_skip_evidence_is_invocation_local(monkeypatch):
+    """A later scan must not inherit missing-metric evidence."""
     reservations_data = [{"Reservations": [{"Instances": [_instance("i-1")]}]}]
 
     fake_ec2 = FakeEC2Client(reservations_data)
-    fake_cw = FakeCloudwatchClient(
-        {"i-1": {"cpu": [1.0], "net_in": [0], "net_out": [0]}}
-    )
-
-    monkeypatch.setattr(ec2_scanner, "_ec2_client", fake_ec2)
-    monkeypatch.setattr(ec2_scanner, "_cloudwatch_client", fake_cw)
+    monkeypatch.setattr(ec2_scanner, "_get_ec2_client", lambda: fake_ec2)
     monkeypatch.setenv("CPU_THRESHOLD", "2")
     ec2_scanner.CPU_THRESHOLD = None
     ec2_scanner.NETWORK_THRESHOLD = None
 
-    results = ec2_scanner.scan_idle_ec2()
+    first = ScanContext("scan_idle_ec2", Config.load())
+    monkeypatch.setattr(
+        ec2_scanner,
+        "_get_cloudwatch_client",
+        lambda: FakeCloudwatchClient({"i-1": None}),
+    )
+    with activate(first):
+        assert ec2_scanner.scan_idle_ec2() == []
+
+    second = ScanContext("scan_idle_ec2", Config.load())
+    monkeypatch.setattr(
+        ec2_scanner,
+        "_get_cloudwatch_client",
+        lambda: FakeCloudwatchClient(
+            {"i-1": {"cpu": [1.0], "net_in": [0], "net_out": [0]}}
+        ),
+    )
+    with activate(second):
+        results = ec2_scanner.scan_idle_ec2()
 
     assert len(results) == 1
-    assert ec2_scanner.get_no_metrics_count() == 0
+    assert len(first.skips) == 1 and second.skips == []
 
 
 def test_scan_idle_ec2_custom_threshold(monkeypatch):

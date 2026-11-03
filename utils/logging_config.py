@@ -48,7 +48,6 @@ def emit_metrics(result):
         "ScanErrors": result.get("scan_errors", 0),
         "DeliveryErrors": result.get("delivery_errors", 0),
         "UnpricedFindings": result.get("unpriced_resources", 0),
-        "PricingFallbacks": result.get("pricing_fallbacks", 0),
         "Resources": result.get("resources", 0),
         "PricedResources": result.get("priced_resources", 0),
         "InventoryResources": result.get("inventory_resources", 0),

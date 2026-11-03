@@ -3,6 +3,7 @@ import logging
 import os
 from datetime import timedelta
 
+from scanner.rds_tags import fetch_tags
 from utils.aws_factory import get_client
 from utils.aws_helpers import (
     chunk_list,
@@ -10,7 +11,7 @@ from utils.aws_helpers import (
     log_and_skip,
     normalize_tags,
 )
-from utils.scan_context import CURRENT, protected, record_error
+from utils.scan_context import CURRENT, protected
 from utils.schema import build_resource
 
 logger = logging.getLogger(__name__)
@@ -141,26 +142,6 @@ def _fetch_rds_metrics(
     return results
 
 
-def _get_batch_tags(arns):
-    """Batch fetch tags for multiple RDS resources (fail-open per ARN)."""
-    rds = _get_rds_client()
-    tag_map = {}
-
-    for arn in arns or []:
-        if not arn:
-            continue
-        try:
-            response = rds.list_tags_for_resource(ResourceName=arn)
-            tags = response.get("TagList", []) or []
-            tag_map[arn] = normalize_tags(tags, source=f"rds:{arn}")
-        except Exception as e:
-            record_error("rds-tags", e)
-            logger.warning(f"Error fetching tags for {arn}: {e}")
-            tag_map[arn] = {}
-
-    return tag_map
-
-
 def _scan_running(rds, paginator_name, list_key):
     try:
         paginator = rds.get_paginator(paginator_name)
@@ -237,8 +218,8 @@ def scan_idle_rds():
                 ):
                     idle_candidates.append((i, m))
 
-            tag_map = _get_batch_tags(
-                [i.get("DBInstanceArn") for i, _ in idle_candidates]
+            tag_map = fetch_tags(
+                rds, [i.get("DBInstanceArn") for i, _ in idle_candidates]
             )
             for i, m in idle_candidates:
                 iid = i["DBInstanceIdentifier"]

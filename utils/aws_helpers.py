@@ -19,19 +19,6 @@ BOTO3_CONFIG = Config(
 _REGION_RE = re.compile(r"^[a-z]{2}(-gov|-iso|-isob)?-[a-z]+-\d+$")
 
 
-def resolve_region(explicit=None):
-    """Resolve AWS region with safe fallbacks (never return empty string)."""
-    import os
-
-    region = (
-        explicit or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-    )
-    if not region:
-        return None
-    region = str(region).strip()
-    return region or None
-
-
 def get_region_from_az(az):
     """Extract region from availability zone, handling Local Zones, Wavelength, and Outposts."""
     if not az or not isinstance(az, str):
@@ -143,42 +130,12 @@ def normalize_tags(raw_tags, source=""):
     return {}
 
 
-class NoMetricsCounter:
-    """Compatibility facade over context-local state; production uses ScanContext."""
-
-    def record(self, resource_id, reason, exc=None):
-        from utils.scan_context import CURRENT
-
-        context = CURRENT.get()
-        if context:
-            context.skip(resource_id, reason)
-            if exc is not None:
-                context.error(reason, exc)
-        logger.warning("Skipped %s: %s", resource_id, reason)
-
-    def count(self):
-        from utils.scan_context import CURRENT
-
-        context = CURRENT.get()
-        return len(context.skips) if context else 0
-
-    def ids(self):
-        from utils.scan_context import CURRENT
-
-        context = CURRENT.get()
-        return [s["resource_id"] for s in context.skips] if context else []
-
-    def reset(self):
-        # A scanner must never reset another scanner's evidence.
-        return None
-
-
-GLOBAL_NO_METRICS = NoMetricsCounter()
-
-
 def log_and_skip(resource_id, reason, exc=None):
-    GLOBAL_NO_METRICS.record(resource_id, reason, exc)
+    from utils.scan_context import CURRENT
 
-
-def reset_no_metrics():
-    return None
+    context = CURRENT.get()
+    if context:
+        context.skip(resource_id, reason)
+        if exc is not None:
+            context.error(reason, exc)
+    logger.warning("Skipped %s: %s", resource_id, reason)

@@ -1,7 +1,7 @@
 # scanner/ebs_scanner.py
 import logging
 
-from utils.aws_factory import client_region, get_client
+from utils.aws_factory import get_client
 from utils.aws_helpers import get_region_from_az, log_and_skip, normalize_tags
 from utils.scan_context import CURRENT, protected
 from utils.schema import build_resource
@@ -27,11 +27,7 @@ def _stopped_instance_volume_ids(ec2):
     stopped_ids = set()
     try:
         paginator = ec2.get_paginator("describe_instances")
-        try:
-            pages = paginator.paginate()
-        except TypeError:
-            pages = paginator.paginate()
-        for page in pages:
+        for page in paginator.paginate():
             for r in page.get("Reservations", []) or []:
                 for inst in r.get("Instances", []) or []:
                     if inst.get("State", {}).get("Name", "stopped") not in (
@@ -61,12 +57,7 @@ def scan_unattached_ebs():
         stopped_vols = _stopped_instance_volume_ids(ec2)
         paginator = ec2.get_paginator("describe_volumes")
 
-        try:
-            pages = paginator.paginate()
-        except TypeError:
-            pages = paginator.paginate()
-
-        for page in pages:
+        for page in paginator.paginate():
             for v in (page or {}).get("Volumes", []) or []:
                 if not isinstance(v, dict) or not v.get("VolumeId"):
                     logger.warning("Skipping malformed volume record")
@@ -126,5 +117,4 @@ def scan_unattached_ebs():
         logger.error(f"Error scanning EBS volumes: {e}", exc_info=True)
         raise
 
-    _ = client_region
     return volumes

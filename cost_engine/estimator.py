@@ -11,7 +11,6 @@ import boto3
 
 from utils.aws_helpers import BOTO3_CONFIG
 from utils.scan_context import check_deadline
-from utils.schema import field as schema_field
 from utils.schema import resource_identity
 
 logger = logging.getLogger(__name__)
@@ -22,7 +21,6 @@ HOURS_PER_MONTH = 730
 CACHE_TTL = 3600  # 1 hour cache TTL for live prices
 STATIC_CACHE_TTL = 86400 * 7  # 7 days for explicit illustrative static mode
 MAX_CACHE_SIZE = 1000  # Maximum cache entries
-DEFAULT_EC2_FALLBACK = 50.0  # $/month fallback for unknown EC2 instance types
 
 PRICING_REGION_MAP = {
     "us-east-1": "US East (N. Virginia)",
@@ -71,14 +69,13 @@ _PRICE_CACHE = {}
 _pricing_client = None
 
 # Small pricing snapshot. Values are approximate; override via PRICING_JSON/PRICING_FILE.
-# Live Pricing API is primary when PRICING_MODE=live; these are the cached fallback.
+# These rates are used only in explicit illustrative static mode.
 DEFAULT_PRICING = {
     "EBS": 0.10,  # $ per GB-month (gp3 approx)
     "EC2": {"t3.micro": 8.50, "t3.small": 17.00, "t3.medium": 34.00},
     "ELB": 18.00,  # $ per ALB-month (approx)
     "NLB": 18.00,
     "ELB_CLASSIC": 18.00,
-    "RDS": 120.00,  # $ per stopped cluster (approx)
     "RDS_INSTANCE": {  # $ per stopped/idle instance by class
         "db.t3.micro": 13.00,
         "db.t3.small": 26.00,
@@ -91,11 +88,7 @@ DEFAULT_PRICING = {
     "SNAPSHOT": 0.05,  # $ per GB-month of EBS snapshot storage (approx)
 }
 
-_REQUIRED_PRICING_KEYS = ("EBS", "EC2", "ELB", "RDS", "RDS_INSTANCE", "EIP", "SNAPSHOT")
-
-
-def _field(resource, name, default=None):
-    return schema_field(resource, name, default)
+_REQUIRED_PRICING_KEYS = ("EBS", "EC2", "ELB", "RDS_INSTANCE", "EIP", "SNAPSHOT")
 
 
 def _load_pricing():
@@ -131,6 +124,10 @@ def _load_pricing():
 
     if not isinstance(loaded, dict):
         raise ValueError("Pricing configuration must be a JSON object")
+    if "RDS" in loaded:
+        raise ValueError(
+            "RDS scalar pricing is unused; configure supported RDS components"
+        )
 
     # Deep merge over defaults so partial configs don't cause KeyErrors
     merged = json.loads(json.dumps(DEFAULT_PRICING))
@@ -168,7 +165,7 @@ def _load_pricing():
     for key in tables & merged.keys():
         if not isinstance(merged[key], dict):
             raise ValueError(f"{key} must be a rate table")
-    for key in {"ELB", "NLB", "ELB_CLASSIC", "RDS", "EIP", "SNAPSHOT"} & merged.keys():
+    for key in {"ELB", "NLB", "ELB_CLASSIC", "EIP", "SNAPSHOT"} & merged.keys():
         if isinstance(merged[key], dict):
             raise ValueError(f"{key} must be a scalar rate")
     return merged
@@ -282,8 +279,6 @@ def get_price(resource_type, region, pricing_mode=None, **kwargs):
         key = ("EBS", kwargs.get("volume_type"), region)
     elif resource_type in ("ELB", "NLB", "ELB_CLASSIC", "GATEWAY"):
         key = (resource_type, region)
-    elif resource_type in ("RDS", "RDS_CLUSTER"):
-        key = ("RDS", region)
     elif resource_type == "RDS_INSTANCE":
         key = ("RDS_INSTANCE", kwargs.get("instance_class"), region)
     elif resource_type == "EIP":
@@ -325,10 +320,7 @@ def get_price(resource_type, region, pricing_mode=None, **kwargs):
                 live_price = _safe_price(_get_nlb_hourly_price, region)
             elif resource_type in ("ELB_CLASSIC", "GATEWAY"):
                 live_price = _safe_price(_get_classic_elb_hourly_price, region)
-            elif (
-                resource_type in ("RDS", "RDS_CLUSTER")
-                or resource_type == "RDS_INSTANCE"
-            ):
+            elif resource_type == "RDS_INSTANCE":
                 live_price = _safe_price(
                     _get_rds_monthly_price,
                     kwargs.get("instance_class"),
@@ -415,9 +407,6 @@ def _get_location(region):
         )
         return region
     return location
-
-
-_USAGE_UNITS = ("Hrs", "GB-Mo", "GB-Month", "GB-Months")
 
 
 def _extract_price_per_unit(pricing_response, allowed_units=None):

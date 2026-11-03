@@ -29,48 +29,38 @@ def scan_unattached_eips():
     logger.info("Starting Elastic IP scan")
 
     try:
-        for page in [ec2.describe_addresses()]:
-            for a in (page or {}).get("Addresses", []) or []:
-                if not isinstance(a, dict):
-                    continue
-                associated = bool(
-                    a.get("AssociationId")
-                    or a.get("InstanceId")
-                    or a.get("NetworkInterfaceId")
-                    or a.get("NetworkInterfaceOwnerId")
-                    and a.get("AssociationId")
-                )
-                if associated:
-                    continue
+        for address in (ec2.describe_addresses() or {}).get("Addresses", []) or []:
+            if not isinstance(address, dict):
+                continue
+            if any(
+                address.get(key)
+                for key in ("AssociationId", "InstanceId", "NetworkInterfaceId")
+            ):
+                continue
 
-                allocation_id = a.get("AllocationId")
-                public_ip = a.get("PublicIp", "") or ""
-                # Stable id format: prefer AllocationId, else namespaced IP.
-                stable_id = (
-                    allocation_id
-                    if allocation_id
-                    else (f"public-ip/{public_ip}" if public_ip else None)
+            allocation_id = address.get("AllocationId")
+            public_ip = address.get("PublicIp", "") or ""
+            stable_id = allocation_id or (
+                f"public-ip/{public_ip}" if public_ip else None
+            )
+            if not stable_id:
+                logger.warning("Skipping EIP record without AllocationId or PublicIp")
+                continue
+            unattached.append(
+                build_resource(
+                    "EIP",
+                    stable_id,
+                    region=region,
+                    az="",
+                    reason="unattached",
+                    tags=normalize_tags(
+                        address.get("Tags", []), source=f"eip:{stable_id}"
+                    ),
+                    public_ip=public_ip,
+                    domain=address.get("Domain", "") or "",
+                    allocation_id=allocation_id or "",
                 )
-                if not stable_id:
-                    logger.warning(
-                        "Skipping EIP record without AllocationId or PublicIp"
-                    )
-                    continue
-                unattached.append(
-                    build_resource(
-                        "EIP",
-                        stable_id,
-                        region=region,
-                        az="",
-                        reason="unattached",
-                        tags=normalize_tags(
-                            a.get("Tags", []), source=f"eip:{stable_id}"
-                        ),
-                        public_ip=public_ip,
-                        domain=a.get("Domain", "") or "",
-                        allocation_id=allocation_id or "",
-                    )
-                )
+            )
 
         logger.info(f"Found {len(unattached)} unattached Elastic IPs")
     except Exception as e:

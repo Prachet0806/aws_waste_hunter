@@ -90,7 +90,7 @@ from source implementation. SAM defaults scheduling to disabled.
 - [ ] Confirm incomplete metrics cannot create idle findings; validate CloudWatch dimensions.
 - [ ] Verify protected/shared snapshots and failed AMI discovery suppress recommendations.
 - [ ] Verify active Multi-Attach volumes and Aurora members do not overlap financially.
-- [ ] Review actual pricing SKUs/configurations and unpriced/fallback disclosures.
+- [ ] Review actual pricing SKUs/configurations and unpriced disclosures.
 - [ ] Exercise scanner timeout, denied discovery, report rendering, SNS and S3 failure cases.
 - [ ] Verify every finding survives beyond 500 rows and manifest status matches the execution.
 - [ ] Exercise duplicate events and stage/publish acknowledgment retry cases.

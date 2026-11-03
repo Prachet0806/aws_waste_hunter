@@ -6,6 +6,7 @@ import os
 import uuid
 from dataclasses import asdict
 
+from scanner.registry import SCANNER_NAMES
 from utils.aws_factory import get_client
 from utils.config import Config
 
@@ -29,15 +30,7 @@ def handler(event, context):
         "account_id": account,
         "config": asdict(config),
         "event_time": event.get("time"),
-        "scanners": [
-            "scan_unattached_ebs",
-            "scan_idle_ec2",
-            "scan_unused_elb",
-            "scan_stopped_rds",
-            "scan_idle_rds",
-            "scan_unattached_eips",
-            "scan_orphaned_snapshots",
-        ],
+        "scanners": SCANNER_NAMES,
     }
     client = get_client("stepfunctions")
     arn = os.environ["STATE_MACHINE_ARN"]

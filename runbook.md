@@ -85,7 +85,7 @@ finalizer continues with the remaining bounded artifacts and produces a partial 
 ## Financial review
 
 Prices are list-price opportunities. Check provenance, supported deployment model, unit,
-components, fallback notes and unpriced counts. Never use the subtotal as an invoice,
+components and unpriced counts. Never use the subtotal as an invoice,
 commitment-adjusted savings figure or proof that cleanup saves that exact amount.
 Stopped RDS compute is excluded; storage/IOPS require verified rates and quantities.
 Snapshot capacity is not billed incremental storage and deleting a snapshot may preserve

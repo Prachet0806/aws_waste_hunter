@@ -1,17 +1,14 @@
 # scanner/ec2_scanner.py
 import logging
 import os
-from contextvars import ContextVar
 from datetime import timedelta
 
 from utils.aws_factory import get_client
 from utils.aws_helpers import (
-    GLOBAL_NO_METRICS,
     chunk_list,
     get_region_from_az,
     log_and_skip,
     normalize_tags,
-    reset_no_metrics,
 )
 from utils.scan_context import CURRENT, protected
 from utils.schema import build_resource
@@ -22,7 +19,6 @@ _ec2_client = None
 _cloudwatch_client = None
 
 CPU_THRESHOLD = None
-_no_metrics_ids = ContextVar("legacy_ec2_skips", default=())
 
 # 6-hour aggregation period for finer sensitivity over the 7-day window
 METRIC_PERIOD = 21600
@@ -33,19 +29,6 @@ MAX_METRIC_QUERIES = 500
 # Total bytes (NetworkIn + NetworkOut) tolerated over the window before an
 # instance is considered "active". Configurable via NETWORK_THRESHOLD env var.
 NETWORK_THRESHOLD = None
-
-
-def get_no_metrics_count():
-    """Return the count of instances skipped in the last scan due to missing metrics."""
-    try:
-        return len(_no_metrics_ids.get())
-    except Exception:
-        return GLOBAL_NO_METRICS.count()
-
-
-def reset_no_metrics_state():
-    _no_metrics_ids.set(())
-    reset_no_metrics()
 
 
 def _get_network_threshold():
@@ -165,17 +148,6 @@ def _build_metric_queries(instance_ids):
     return queries
 
 
-def _parse_metric_id(metric_id):
-    """Parse '<metric>_<idx>' ids safely; return (metric, idx) or (None, None)."""
-    try:
-        metric, _, idx_str = str(metric_id).rpartition("_")
-        if not metric or not idx_str:
-            return None, None
-        return metric, int(idx_str)
-    except (ValueError, AttributeError):
-        return None, None
-
-
 def _fetch_instance_metrics(cloudwatch, instance_ids, start, end):
     from utils.metrics import collect
 
@@ -208,7 +180,6 @@ def _is_asg_managed(instance):
 
 def scan_idle_ec2():
     """Scan for idle EC2 instances based on low CPU and negligible network activity."""
-    reset_no_metrics_state()
     ec2 = _get_ec2_client()
     cloudwatch = _get_cloudwatch_client()
     cpu_threshold = _get_cpu_threshold()
@@ -231,11 +202,7 @@ def scan_idle_ec2():
     try:
         paginator = ec2.get_paginator("describe_instances")
         running = []
-        try:
-            pages = paginator.paginate()
-        except TypeError:
-            pages = paginator.paginate()
-        for page in pages:
+        for page in paginator.paginate():
             for r in page.get("Reservations", []) or []:
                 running.extend(r.get("Instances", []) or [])
         logger.info(f"Found {len(running)} running instances")
@@ -308,5 +275,4 @@ def scan_idle_ec2():
         logger.error(f"Error scanning EC2 instances: {e}", exc_info=True)
         raise
 
-    _no_metrics_ids.set(tuple(no_metrics))
     return idle

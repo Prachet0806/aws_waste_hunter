@@ -21,8 +21,6 @@ def _reset_scanner_thresholds():
 
         ec2_scanner.CPU_THRESHOLD = None
         ec2_scanner.NETWORK_THRESHOLD = None
-        if hasattr(ec2_scanner, "_no_metrics_ids"):
-            ec2_scanner.reset_no_metrics_state()
     except Exception:
         pass
 

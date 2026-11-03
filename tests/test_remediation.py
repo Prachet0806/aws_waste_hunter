@@ -144,6 +144,24 @@ def test_metric_page_failure_preserves_error_not_classification():
     assert not result["cpu"]["valid"] and scope.errors
 
 
+def test_error_records_exception_with_none_response():
+    scope = ScanContext("test", Config.load())
+    error = RuntimeError("transport failed")
+    error.response = None
+
+    scope.error("describe_instances", error)
+
+    assert scope.errors == [
+        {
+            "stage": "describe_instances",
+            "type": "RuntimeError",
+            "error": "transport failed",
+            "code": "",
+            "retryable": False,
+        }
+    ]
+
+
 def test_repeated_pagination_token_stops():
     cw = Mock(
         get_metric_data=Mock(
@@ -155,16 +173,21 @@ def test_repeated_pagination_token_stops():
 
 
 def test_local_deadline_does_not_wait_for_worker_shutdown():
+    from dataclasses import replace
+
     started = time.monotonic()
-    _, errors = handler._run_scanners_parallel(
-        [("slow", lambda: time.sleep(0.2) or [])], 1, timeout=0.01
+    results = handler.collect_scanners(
+        [("slow", lambda: time.sleep(0.2) or [])],
+        replace(Config.load(), max_workers=1),
+        "unknown",
+        started + 0.01,
     )
     assert time.monotonic() - started < 0.15
-    assert errors[0]["type"] == "TimeoutError"
+    assert results[0]["errors"][0]["type"] == "TimeoutError"
 
 
-def test_contexts_do_not_reset_other_scanners():
-    from utils.aws_helpers import log_and_skip, reset_no_metrics
+def test_scan_skip_evidence_is_isolated_between_scanners():
+    from utils.aws_helpers import log_and_skip
 
     left, right = (
         ScanContext("left", Config.load()),
@@ -173,7 +196,6 @@ def test_contexts_do_not_reset_other_scanners():
     with activate(left):
         log_and_skip("a", "missing metrics")
         with activate(right):
-            reset_no_metrics()
             log_and_skip("b", "permission denied")
     assert left.skips[0]["resource_id"] == "a" and right.skips[0]["resource_id"] == "b"
 

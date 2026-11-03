@@ -5,16 +5,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from scanner.registry import REQUIRED_DISCOVERY
+
 CURRENT = ContextVar("scan_context", default=None)
-REQUIRED_DISCOVERY = {
-    "scan_unattached_ebs": ("describe_instances", "describe_volumes"),
-    "scan_idle_ec2": ("describe_instances",),
-    "scan_unused_elb": ("describe_load_balancers",),
-    "scan_stopped_rds": ("describe_db_clusters", "describe_db_instances"),
-    "scan_idle_rds": ("describe_db_instances",),
-    "scan_unattached_eips": ("describe_addresses",),
-    "scan_orphaned_snapshots": ("describe_images", "describe_snapshots"),
-}
 
 
 @dataclass
@@ -36,7 +29,7 @@ class ScanContext:
             raise TimeoutError("Invocation stage deadline exhausted")
 
     def error(self, stage, exc):
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         retryable = code in (
             "Throttling",
             "ThrottlingException",

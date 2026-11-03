@@ -8,7 +8,6 @@ from jinja2 import Template
 logger = logging.getLogger(__name__)
 
 TIER_ORDER = ["<7d", "7d-30d", "30d-90d", "90d+", "Unknown"]
-MAX_TABLE_ROWS = 500
 
 
 def _get_age_tier(days):
@@ -74,7 +73,7 @@ REPORT_TEMPLATE = Template("""# AWS Waste Hunter - Cost Optimization Report
 
 ## Summary
 **Priced Monthly Subtotal (approximate list prices):** {% if total_available %}${{ "%.2f"|format(total_cost) }}{% else %}Unavailable{% endif %}
-**Resources Found:** {{ resources|length }}{% if truncated %} (showing {{ resources|length }} of {{ total_resources }}){% endif %}
+**Resources Found:** {{ resources|length }}
 **Tag Violations:** {{ violations|length }}
 {% if compliance_stats.get('percent') is not none %}**Compliance Score:** {{ compliance_stats.get('percent') }}%
 {% endif %}**Scan Errors:** {{ scan_errors|length }}
@@ -94,9 +93,6 @@ REPORT_TEMPLATE = Template("""# AWS Waste Hunter - Cost Optimization Report
 {% endfor %}
 {% if resources|length == 0 %}
 - None detected
-{% endif %}
-{% if truncated %}
-- ... {{ truncated }} more rows in full S3 archive
 {% endif %}
 
 ## Tagging Violations
@@ -158,9 +154,11 @@ REPORT_TEMPLATE = Template("""# AWS Waste Hunter - Cost Optimization Report
 def _summarize_details(r):
     """Compact one-line metric summary from details/legacy keys."""
     bits = []
-    get = lambda k: (
-        r.get(k) if r.get(k) not in (None, "") else (r.get("details", {}) or {}).get(k)
-    )
+
+    def get(key):
+        value = r.get(key)
+        return value if value not in (None, "") else (r.get("details") or {}).get(key)
+
     if r.get("pricing"):
         bits.append("price: " + str(r["pricing"].get("source", "unknown")))
         bits.extend(r["pricing"].get("notes", []))
@@ -222,8 +220,6 @@ def build_report(
         tier_counts[tier] = tier_counts.get(tier, 0) + 1
         tier_costs[tier] = tier_costs.get(tier, 0) + _safe_cost(r)
 
-    total_resources = len(resources)
-    truncated = 0
     resources.sort(
         key=lambda r: (-_safe_cost(r), str(r.get("resource_key", r.get("id", ""))))
     )
@@ -287,8 +283,6 @@ def build_report(
     try:
         return REPORT_TEMPLATE.render(
             resources=rows,
-            total_resources=total_resources,
-            truncated=truncated,
             total_cost=total_cost,
             total_available=total_available,
             violations=safe_violations,

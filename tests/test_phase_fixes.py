@@ -10,6 +10,7 @@ from cost_engine import estimator
 from reporting.report_builder import build_report
 from scanner import elb_scanner
 from utils.aws_helpers import chunk_list, get_region_from_az, normalize_tags
+from utils.config import Config
 
 
 def test_chunk_list_validates_size():
@@ -204,15 +205,11 @@ def test_tag_checker_empty_env_falls_back(monkeypatch):
 
 def test_waste_threshold_rejects_inf(monkeypatch):
     monkeypatch.setenv("WASTE_ALERT_THRESHOLD", "inf")
-    assert (
-        lambda_handler._get_waste_alert_threshold()
-        == lambda_handler.DEFAULT_WASTE_ALERT_THRESHOLD
-    )
+    with pytest.raises(ValueError, match="WASTE_ALERT_THRESHOLD"):
+        Config.load()
     monkeypatch.setenv("WASTE_ALERT_THRESHOLD", "-5")
-    assert (
-        lambda_handler._get_waste_alert_threshold()
-        == lambda_handler.DEFAULT_WASTE_ALERT_THRESHOLD
-    )
+    with pytest.raises(ValueError, match="WASTE_ALERT_THRESHOLD"):
+        Config.load()
 
 
 def test_overall_status_failed_only_on_total_failure():

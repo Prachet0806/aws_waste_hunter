@@ -25,11 +25,6 @@ def _get_s3_client():
     return _s3_client
 
 
-def reset_s3_client():
-    global _s3_client
-    _s3_client = None
-
-
 def _put_once(s3, bucket, key, body, content_type, extra=None):
     """Create deterministic artifacts once, and verify the winner on retries."""
     metadata = {"waste-hunter-sha256": hashlib.sha256(body).hexdigest()}

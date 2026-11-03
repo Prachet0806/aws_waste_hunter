@@ -296,7 +296,6 @@ class TestElbTypePricing:
                 "region": "us-east-1",
                 "id": "nlb-1",
                 "lb_type": "NETWORK",
-                "region": "us-east-1",
             },
         ]
 
@@ -321,7 +320,6 @@ class TestElbTypePricing:
                 "region": "us-east-1",
                 "id": "classic-1",
                 "lb_type": "CLASSIC",
-                "region": "us-east-1",
             },
         ]
 
@@ -344,7 +342,6 @@ class TestElbTypePricing:
                 "region": "us-east-1",
                 "id": "alb-1",
                 "lb_type": "APPLICATION",
-                "region": "us-east-1",
             },
         ]
 
@@ -379,8 +376,8 @@ class TestRdsInstancePricing:
             == estimator.DEFAULT_PRICING["RDS_INSTANCE"]["db.t3.small"]
         )
 
-    def test_rds_instance_unknown_class_falls_back(self, monkeypatch):
-        """Test unknown instance class falls back to cluster default."""
+    def test_rds_instance_unknown_class_is_unpriced(self, monkeypatch):
+        """An unknown instance class has no static estimate."""
         monkeypatch.setenv("PRICING_MODE", "static")
         estimator._PRICE_CACHE.clear()
 
@@ -415,13 +412,13 @@ class TestLivePricingFilters:
 
         result = estimator._get_ebs_gb_month_price("gp3", "us-east-1")
 
-        assert result is None  # empty PriceList -> no price -> fallback in estimator
+        assert result is None  # Empty catalog responses remain unpriced.
         # First call should use the precise volumeApiName filter
         first_filters = {f["Field"]: f["Value"] for f in captured_calls[0]}
         assert first_filters["volumeApiName"] == "gp3"
 
-    def test_ec2_unknown_type_uses_fallback_constant(self, monkeypatch):
-        """Test unknown EC2 instance types use DEFAULT_EC2_FALLBACK."""
+    def test_ec2_unknown_type_is_unpriced(self, monkeypatch):
+        """Unknown EC2 types must not receive an invented rate."""
         monkeypatch.setenv("PRICING_MODE", "static")
         estimator._PRICE_CACHE.clear()
 
@@ -472,7 +469,6 @@ class TestPricingOverrideMerge:
                         "type": "EBS",
                         "region": "us-east-1",
                         "id": "v",
-                        "region": "us-east-1",
                         "size_gb": 10,
                     }
                 ]
@@ -508,7 +504,6 @@ class TestEipSnapshotPricing:
 
         estimated, total = estimator.estimate_monthly_waste(resources)
 
-        expected = None
         assert estimated[0]["monthly_cost"] is None
         assert total == 0
 

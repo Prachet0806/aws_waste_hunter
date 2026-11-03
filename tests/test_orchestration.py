@@ -6,7 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
+import lambda_handler
 from orchestration import finalize_run, scanner_handler, start_run
+from scanner.registry import SCANNER_NAMES
 from utils.config import Config
 from utils.run_store import RunStore
 
@@ -18,6 +20,10 @@ def event():
         "config": asdict(Config.load()),
         "scanner": "scan_unattached_eips",
     }
+
+
+def test_scanner_registry_matches_runtime_dispatch():
+    assert tuple(name for name, _ in lambda_handler.scanners()) == SCANNER_NAMES
 
 
 def test_start_event_identity_is_stable(monkeypatch):
@@ -305,6 +311,8 @@ def test_artifact_build_allowlist_and_workflow_contract(tmp_path):
     root = build(tmp_path / "artifact", dependencies=False)
     assert (root / "lambda_handler.py").is_file()
     assert (root / "orchestration/finalize_run.py").is_file()
+    assert (root / "scanner/registry.py").is_file()
+    assert (root / "scanner/rds_tags.py").is_file()
     assert not (root / "tests").exists() and not (root / ".git").exists()
     from pathlib import Path
 

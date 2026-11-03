@@ -60,6 +60,7 @@ Stopped RDS compute is excluded. Optional `RDS_STORAGE`/`RDS_IOPS` configuration
 known provisioned storage; backup attribution remains incomplete. Snapshot VolumeSize is
 never used as billed incremental storage. Snapshot costs remain unknown unless
 `billed_storage_gb` is supplied with trustworthy billing evidence.
+The former scalar `RDS` pricing override was never used in a calculation and is now rejected.
 
 Pricing overrides support scalar legacy EBS rates or per-type rates, plus optional
 `EBS_IOPS`, `EBS_THROUGHPUT`, `RDS_STORAGE` and `RDS_IOPS` tables.

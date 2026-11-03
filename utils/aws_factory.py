@@ -39,9 +39,6 @@ def get_client(service, region=None):
         logger.debug(
             f"get_client({service}): no region configured, deferring to boto3 defaults"
         )
-    from utils.scan_context import CURRENT
-
-    context = CURRENT.get()
     key = (service, resolved)
     if context and key in context.clients:
         return context.clients[key]

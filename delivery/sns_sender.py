@@ -27,11 +27,6 @@ def _get_sns_client():
     return _sns_client
 
 
-def reset_sns_client():
-    global _sns_client
-    _sns_client = None
-
-
 def _topic_region():
     if os.environ.get("SNS_TOPIC_REGION"):
         return os.environ["SNS_TOPIC_REGION"].strip()

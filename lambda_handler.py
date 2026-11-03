@@ -1,7 +1,6 @@
 """Version 2 synchronous/manual pipeline and reusable scanner/finalizer stages."""
 
 import concurrent.futures
-import math
 import os
 import time
 import uuid
@@ -17,6 +16,7 @@ from scanner.eip_scanner import scan_unattached_eips
 from scanner.elb_scanner import scan_unused_elb
 from scanner.rds_idle_scanner import scan_idle_rds
 from scanner.rds_scanner import scan_stopped_rds
+from scanner.registry import SCANNER_NAMES
 from scanner.snapshot_scanner import scan_orphaned_snapshots
 from utils.config import Config
 from utils.logging_config import setup_logging
@@ -25,9 +25,6 @@ from utils.scan_context import ScanContext, activate, protected
 from utils.schema import resource_identity
 
 logger = setup_logging(__name__)
-DEFAULT_WASTE_ALERT_THRESHOLD = 1000.0
-SCAN_TIMEOUT_SECONDS = 240
-DEFAULT_MAX_WORKERS = 4
 
 
 def scanners():
@@ -42,23 +39,7 @@ def scanners():
     ]
 
 
-EXPECTED_SCANNERS = tuple(name for name, _ in scanners())
-
-
-def _get_waste_alert_threshold():
-    try:
-        value = float(os.getenv("WASTE_ALERT_THRESHOLD", "1000"))
-        return (
-            value
-            if math.isfinite(value) and value >= 0
-            else DEFAULT_WASTE_ALERT_THRESHOLD
-        )
-    except ValueError:
-        return DEFAULT_WASTE_ALERT_THRESHOLD
-
-
-def _get_max_workers():
-    return Config.load().max_workers
+EXPECTED_SCANNERS = SCANNER_NAMES
 
 
 def run_scanner(name, func, config, account_id, deadline):
@@ -127,27 +108,6 @@ def collect_scanners(items, config, account_id, deadline):
         # Lambda tasks; local callers get a bounded wait and task-local evidence.
         executor.shutdown(wait=False, cancel_futures=True)
     return sorted(results, key=lambda r: r["scanner"])
-
-
-def _run_scanners_parallel(
-    items, max_workers, context=None, timeout=SCAN_TIMEOUT_SECONDS
-):
-    from dataclasses import replace
-
-    config = replace(Config.load(), max_workers=max_workers)
-    budget = timeout
-    if context and hasattr(context, "get_remaining_time_in_millis"):
-        budget = min(budget, max(0, context.get_remaining_time_in_millis() / 1000 - 30))
-    results = collect_scanners(items, config, "unknown", time.monotonic() + budget)
-    return [f for r in results for f in r["findings"]], [
-        e for r in results for e in r["errors"]
-    ]
-
-
-def _safe_scan(name, func, errors):
-    result = run_scanner(name, func, Config.load(), "unknown", float("inf"))
-    errors.extend(result["errors"])
-    return result["findings"]
 
 
 def _safe_deliver(name, func, report, errors, *, retry_transient=False):
@@ -282,9 +242,6 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
                 for r in results
                 if r.get("failed_operations")
             },
-            "pricing_fallbacks": sum(
-                any("fallback" in n for n in r["pricing"]["notes"]) for r in estimated
-            ),
             "monthly_waste": total,
             "financial_basis": "priced-list-price-subtotal",
             "unpriced_resources": unpriced,
