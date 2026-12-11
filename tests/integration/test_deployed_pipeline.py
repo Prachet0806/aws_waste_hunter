@@ -48,8 +48,13 @@ def test_staging_execution_and_event_idempotency():
     assert len(result["scanner_outcomes"]) == 7
     assert result["discovery_complete"] is True, result["discovery_coverage"]
     assert result["discovery_coverage"]["complete_scanners"] == 7
-    assert result["pricing_complete"] is True
-    assert result["pricing_verified"] is True
+    if result["resources"]:
+        assert result["pricing_complete"] is True
+        assert result["pricing_verified"] is True
+    else:
+        assert result["pricing_status"] == "not_applicable"
+        assert result["pricing_complete"] is False
+        assert result["pricing_verified"] is False
     assert result["status"] == "ok"
     assert result["delivery"]["archive"] and result["delivery"]["notification"]
     uri = result["archive_uri"].removeprefix("s3://")

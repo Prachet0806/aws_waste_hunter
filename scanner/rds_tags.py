@@ -21,5 +21,5 @@ def fetch_tags(rds, arns):
         except Exception as exc:
             record_error("rds-tags", exc)
             logger.warning("Error fetching tags for %s: %s", arn, exc)
-            tag_map[arn] = {}
+            tag_map[arn] = None
     return tag_map

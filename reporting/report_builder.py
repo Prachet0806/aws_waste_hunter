@@ -139,7 +139,7 @@ REPORT_TEMPLATE = Template("""# AWS Waste Hunter - Cost Optimization Report
 ## Recommended Actions
 - **EBS volumes:** Verify every attachment and retention requirement; obtain owner approval before cleanup
 - **EC2 instances:** Stop or downsize idle instances, notify owners
-- **Load Balancers:** Remove unused ALB/NLB/Classic LBs
+- **Load Balancers:** Review traffic, listeners, targets, DNS dependencies and owner approval before removing ALB/NLB/Classic LBs
 - **Elastic IPs:** Release unattached EIPs (you are billed while they are unassociated)
 - **Snapshots:** Review retention, backup ownership, sharing and recovery requirements; AMI absence does not establish safe deletion
 - **RDS:** Verify retention and obtain owner approval; stopped compute is not billed

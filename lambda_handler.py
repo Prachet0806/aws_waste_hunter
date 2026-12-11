@@ -1,6 +1,7 @@
 """Version 2 synchronous/manual pipeline and reusable scanner/finalizer stages."""
 
 import concurrent.futures
+from copy import deepcopy
 import os
 import time
 import uuid
@@ -40,6 +41,12 @@ def scanners():
 
 
 EXPECTED_SCANNERS = SCANNER_NAMES
+MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+def _require_artifact_size(size, limit):
+    if size > limit:
+        raise ValueError(f"Finalizer artifact exceeds {limit}-byte replay limit")
 
 
 def run_scanner(name, func, config, account_id, deadline):
@@ -51,16 +58,28 @@ def run_scanner(name, func, config, account_id, deadline):
             findings = func()
             if not isinstance(findings, list):
                 raise TypeError("Scanner must return a findings list")
-            findings = [r for r in findings if not protected(r.get("tags", {}))]
             fallback_inventory = not scope.inventory
+            accepted = []
             for finding in findings:
                 finding.setdefault("region", config.region)
                 finding.setdefault("account_id", account_id)
                 known = scope.inventory.get(resource_identity(finding))
                 if known:
+                    if known.get("tags_status") == "known":
+                        finding["tags"] = known.get("tags", finding.get("tags", {}))
                     finding["tags_status"] = known.get("tags_status", "known")
                 elif fallback_inventory:
                     scope.add(dict(finding))
+                if finding.get("tags_status") == "unknown":
+                    scope.skip(
+                        finding.get("id", "unknown"), "exclusion-tags-unverified"
+                    )
+                    continue
+                if protected(finding.get("tags", {})):
+                    scope.skip(finding.get("id", "unknown"), "protected resource")
+                    continue
+                accepted.append(finding)
+            findings = accepted
             result = scope.result(findings, time.monotonic() - started)
             if scope.errors and not scope.inventory and not findings:
                 result["status"] = "failed"
@@ -148,7 +167,117 @@ def _overall_status(
     return "ok"
 
 
-def finalize(results, config, account_id, run_id, deadline=float("inf"), durable=True):
+def _deliver_prepared(
+    prepared,
+    account_id,
+    run_id,
+    durable,
+    max_prepared_bytes,
+    *,
+    already_archived=False,
+):
+    """Replay one immutable analysis snapshot through delivery and acknowledgment."""
+    result = deepcopy(prepared["result"])
+    if result.get("run_id") != run_id or result.get("account_id") != account_id:
+        raise ValueError("Prepared report does not belong to this run")
+    report = prepared["report"]
+    scan_errors = list(prepared["scan_errors"])
+    successes = prepared["successful_scans"]
+    partial = prepared["partial"]
+    delivery_errors = []
+    prefix = os.getenv("REPORT_PREFIX", "reports").strip("/") or "reports"
+    base = f"{prefix}/{account_id}/{result['region']}/{run_id}"
+    archive_uri = None
+    archived = notified = False
+    if report is not None:
+        try:
+            if durable:
+                if not already_archived:
+                    archive_json(
+                        prepared,
+                        base + "/findings.json",
+                        on_encoded=lambda size: _require_artifact_size(
+                            size, max_prepared_bytes
+                        ),
+                    )
+                key = archive_report(report, key=base + "/report.md")
+            else:
+                key = archive_report(report)
+            archive_uri = f"s3://{os.getenv('REPORT_BUCKET', '')}/{key}"
+            archived = True
+        except Exception as exc:
+            if durable and is_transient_stage_error(exc):
+                raise
+            delivery_errors.append(
+                {
+                    "stage": "archive_report",
+                    "type": type(exc).__name__,
+                    "error": str(exc)[:1000],
+                }
+            )
+        if not archived:
+            result["status"] = "partial" if successes else "failed"
+        result["delivery_errors"] = len(delivery_errors)
+        notified = _safe_deliver(
+            "send_report",
+            lambda text: send_report(text, result),
+            build_notification(result, archive_uri),
+            delivery_errors,
+            retry_transient=durable,
+        )
+    result.update(
+        archive_uri=archive_uri,
+        delivery_errors=len(delivery_errors),
+        scan_errors=len(scan_errors),
+        delivery={"archive": archived, "notification": notified},
+    )
+    if report is None or successes == 0 or not (archived or notified):
+        result["status"] = "failed"
+    elif delivery_errors or scan_errors or partial:
+        result["status"] = "partial"
+    if durable:
+        try:
+            archive_json(
+                {
+                    "result": result,
+                    "scan_errors": scan_errors,
+                    "delivery_errors": delivery_errors,
+                },
+                base + "/manifest.json",
+                on_encoded=lambda size: _require_artifact_size(
+                    size, MAX_MANIFEST_BYTES
+                ),
+            )
+        except Exception as exc:
+            if is_transient_stage_error(exc):
+                raise
+            result.update(status="failed", manifest_error=str(exc)[:1000])
+    from utils.logging_config import emit_metrics
+
+    emit_metrics(result)
+    logger.info("Run completed", extra={"result": result})
+    return result
+
+
+def finalize(
+    results,
+    config,
+    account_id,
+    run_id,
+    deadline=float("inf"),
+    durable=True,
+    prepared=None,
+):
+    if prepared is not None:
+        with activate(ScanContext("finalize", config, account_id, deadline)):
+            return _deliver_prepared(
+                prepared,
+                account_id,
+                run_id,
+                durable,
+                4 * config.max_finalizer_total_bytes,
+                already_archived=True,
+            )
     outcomes = {r.get("scanner"): r for r in results}
     discovery_complete = (
         len(results) == len(EXPECTED_SCANNERS)
@@ -156,7 +285,6 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
         and all(r.get("discovery_complete") is True for r in results)
     )
     scan_errors = [e for r in results for e in r.get("errors", [])]
-    delivery_errors = []
     successes = sum(r["status"] != "failed" for r in results)
     findings = [f for r in results for f in r.get("findings", [])]
     inventory = {}
@@ -198,6 +326,10 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
             r.get("monthly_cost") is None or not r["pricing"]["complete"]
             for r in estimated
         )
+        if len(estimated) != len(findings):
+            unpriced = max(unpriced, abs(len(findings) - len(estimated)))
+        if findings and total is None:
+            unpriced = max(unpriced, len(findings))
         partial = (
             not discovery_complete
             or any(r["status"] != "complete" for r in results)
@@ -245,8 +377,13 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
             "monthly_waste": total,
             "financial_basis": "priced-list-price-subtotal",
             "unpriced_resources": unpriced,
-            "pricing_complete": not unpriced and total is not None,
-            "pricing_verified": all(
+            "pricing_status": "not_applicable"
+            if not findings
+            else ("complete" if not unpriced and total is not None else "incomplete"),
+            "pricing_complete": bool(estimated) and not unpriced and total is not None,
+            "pricing_verified": bool(estimated)
+            and not unpriced
+            and all(
                 row["pricing"].get("source") == "live-catalog"
                 and row["pricing"].get("rate_evidence")
                 and len(row["pricing"].get("components", []))
@@ -288,77 +425,24 @@ def finalize(results, config, account_id, run_id, deadline=float("inf"), durable
                 }
             )
             result["status"] = "failed"
-        prefix = os.getenv("REPORT_PREFIX", "reports").strip("/") or "reports"
-        base = f"{prefix}/{account_id}/{config.region}/{run_id}"
-        archive_uri = None
-        archived = notified = False
-        if report is not None:
-            try:
-                if durable:
-                    archive_json(
-                        {
-                            "result": result,
-                            "scanners": results,
-                            "findings": estimated,
-                            "compliance": stats,
-                            "violations": violations,
-                        },
-                        base + "/findings.json",
-                    )
-                    key = archive_report(report, key=base + "/report.md")
-                else:
-                    key = archive_report(report)
-                archive_uri = f"s3://{os.getenv('REPORT_BUCKET', '')}/{key}"
-                archived = True
-            except Exception as exc:
-                if durable and is_transient_stage_error(exc):
-                    raise
-                delivery_errors.append(
-                    {
-                        "stage": "archive_report",
-                        "type": type(exc).__name__,
-                        "error": str(exc)[:1000],
-                    }
-                )
-            if not archived:
-                result["status"] = "partial" if successes else "failed"
-            result["delivery_errors"] = len(delivery_errors)
-            notified = _safe_deliver(
-                "send_report",
-                lambda text: send_report(text, result),
-                build_notification(result, archive_uri),
-                delivery_errors,
-                retry_transient=durable,
-            )
-        result.update(
-            archive_uri=archive_uri,
-            delivery_errors=len(delivery_errors),
-            scan_errors=len(scan_errors),
-            delivery={"archive": archived, "notification": notified},
+        prepared = {
+            "result": result,
+            "scanners": results,
+            "findings": estimated,
+            "compliance": stats,
+            "violations": violations,
+            "scan_errors": scan_errors,
+            "report": report,
+            "successful_scans": successes,
+            "partial": partial,
+        }
+        return _deliver_prepared(
+            prepared,
+            account_id,
+            run_id,
+            durable,
+            4 * config.max_finalizer_total_bytes,
         )
-        if report is None or successes == 0 or not (archived or notified):
-            result["status"] = "failed"
-        elif delivery_errors or scan_errors or partial:
-            result["status"] = "partial"
-        if durable:
-            try:
-                archive_json(
-                    {
-                        "result": result,
-                        "scan_errors": scan_errors,
-                        "delivery_errors": delivery_errors,
-                    },
-                    base + "/manifest.json",
-                )
-            except Exception as exc:
-                if is_transient_stage_error(exc):
-                    raise
-                result.update(status="failed", manifest_error=str(exc)[:1000])
-        from utils.logging_config import emit_metrics
-
-        emit_metrics(result)
-        logger.info("Run completed", extra={"result": result})
-    return result
 
 
 def handler(event, context):

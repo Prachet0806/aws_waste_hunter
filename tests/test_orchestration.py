@@ -13,6 +13,11 @@ from utils.config import Config
 from utils.run_store import RunStore
 
 
+@pytest.fixture(autouse=True)
+def _no_previous_run_artifacts(monkeypatch):
+    monkeypatch.setattr(finalize_run, "_load_existing", lambda *args: None)
+
+
 def event():
     return {
         "run_id": "run",
@@ -254,7 +259,7 @@ def test_finalizer_skips_oversized_artifact_without_reading_body(monkeypatch):
     store = Mock(acquire=Mock(return_value=("lease", None)))
     monkeypatch.setattr(finalize_run, "RunStore", lambda: store)
     monkeypatch.setenv("REPORT_BUCKET", "reports")
-    s3 = Mock(head_object=Mock(return_value={"ContentLength": 9 * 1024 * 1024}))
+    s3 = Mock(head_object=Mock(return_value={"ContentLength": 20 * 1024 * 1024}))
     monkeypatch.setattr(finalize_run, "get_client", lambda _: s3)
     monkeypatch.setattr(
         finalize_run, "finalize", lambda results, *args, **kwargs: results
@@ -351,14 +356,14 @@ def test_artifact_build_allowlist_and_workflow_contract(tmp_path):
         and "ArtifactSizeRejections" in dashboard_body
     )
     assert "ScannerArtifactBytes" in dashboard_body
-    assert "2 MiB aggregate read cap" in dashboard_body
+    assert "16 MiB default aggregate read cap" in dashboard_body
     dashboard = json.loads(
         dashboard_body.replace("${AWS::Region}", "us-east-1").replace(
             "${AWS::StackName}", "test"
         )
     )
     assert len(dashboard["widgets"]) == 6
-    assert template["Parameters"]["FinalizerInputBytes"]["MaxValue"] == 2097152
+    assert template["Parameters"]["FinalizerInputBytes"]["MaxValue"] == 67108864
 
 
 def test_finalizer_read_failure_releases_lease_for_transient_retry(monkeypatch):
@@ -423,27 +428,33 @@ def test_release_failure_preserves_original_exception():
 
 
 @pytest.mark.parametrize(
-    ("resources_per_scanner", "scanner_count", "expected_failed"),
+    ("resources_per_scanner", "scanner_count", "budget_bytes", "expected_failed"),
     [
-        (10, 7, 0),  # small account: all seven scanner artifacts are far below budget
+        (10, 7, 2 * 1024 * 1024, 0),
         (
             1000,
             7,
+            2 * 1024 * 1024,
             1,
         ),  # medium profile: aggregate crosses 2 MiB, so the last artifact is rejected
-        (10000, 1, 1),  # large single-scan profile: one artifact exceeds 2 MiB
+        (10000, 1, 2 * 1024 * 1024, 1),
+        (2000, 7, 16 * 1024 * 1024, 0),
+        (10000, 1, 16 * 1024 * 1024, 0),
     ],
 )
 def test_finalizer_synthetic_account_size_profiles(
-    monkeypatch, capsys, resources_per_scanner, scanner_count, expected_failed
+    monkeypatch,
+    capsys,
+    resources_per_scanner,
+    scanner_count,
+    budget_bytes,
+    expected_failed,
 ):
     """Measure realistic-shaped JSON artifacts against the aggregate read cap (offline only)."""
     store = Mock(acquire=Mock(return_value=("lease", None)))
     monkeypatch.setattr(finalize_run, "RunStore", lambda: store)
     monkeypatch.setenv("REPORT_BUCKET", "reports")
-    monkeypatch.setenv(
-        "MAX_FINALIZER_INPUT_BYTES", str(Config.load().max_finalizer_total_bytes)
-    )
+    monkeypatch.setenv("MAX_FINALIZER_INPUT_BYTES", str(budget_bytes))
 
     artifacts = {}
     outputs = []
@@ -573,7 +584,7 @@ def test_concurrent_duplicate_starter_invocations_only_start_one_execution(monke
     assert len(states.executions) == 1
 
 
-def test_run_store_lease_expiry_allows_recovery_only_after_900_seconds(monkeypatch):
+def test_run_store_lease_expiry_allows_recovery_only_after_330_seconds(monkeypatch):
     class Conflict(Exception):
         pass
 
@@ -581,7 +592,7 @@ def test_run_store_lease_expiry_allows_recovery_only_after_900_seconds(monkeypat
     client.put_item.side_effect = [Conflict(), None]
     client.get_item.return_value = {"Item": {"status": {"S": "running"}}}
     monkeypatch.setenv("RUN_TABLE", "runs")
-    monkeypatch.setattr("utils.run_store.time.time", Mock(side_effect=[1000, 1901]))
+    monkeypatch.setattr("utils.run_store.time.time", Mock(side_effect=[1000, 1331]))
     store = RunStore(client)
 
     with pytest.raises(RuntimeError, match="lease expires"):
@@ -589,12 +600,12 @@ def test_run_store_lease_expiry_allows_recovery_only_after_900_seconds(monkeypat
     token, previous = store.acquire("run", "scanner")
 
     assert token and previous is None
-    assert client.put_item.call_args_list[0].kwargs["Item"]["lease"]["N"] == "1900"
+    assert client.put_item.call_args_list[0].kwargs["Item"]["lease"]["N"] == "1330"
     assert (
         client.put_item.call_args_list[1].kwargs["ExpressionAttributeValues"][":now"][
             "N"
         ]
-        == "1901"
+        == "1331"
     )
     assert (
         "lease < :now"

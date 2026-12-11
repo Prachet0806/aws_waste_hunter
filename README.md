@@ -1,9 +1,27 @@
 # AWS Waste Hunter
 
-A read-only AWS discovery and FinOps reporting pipeline. Version 3 uses a version 2
-result schema. It identifies review candidates, records evidence gaps, estimates a
-priced list-price subtotal, archives complete findings, and sends an SNS summary.
-It never deletes, stops, or retags scanned resources.
+*aws_waste_hunter*
+
+A read-only FinOps scanner that **reports what it cannot know as clearly as what it found**. It finds review candidates across EC2, EBS, RDS, load balancers, Elastic IPs, and snapshots, then estimates list-price exposure. Incomplete coverage or pricing never becomes a low-waste claim. It never deletes, stops, or retags resources.
+
+```mermaid
+flowchart LR
+  S[Regional scanners] --> E[Findings and coverage evidence]
+  P[Live AWS price catalog] --> E
+  E --> F[Finalizer]
+  F --> R[Immutable report and manifest]
+  F --> U[Unknown coverage or price stays unknown]
+```
+
+**What's different**
+
+- **Unknowns stay unknown.** Unpriced rows are null; `high_waste` is null if discovery or pricing is incomplete. Failed live price lookup does not use illustrative prices.
+- **Runs are idempotent.** Duplicate triggers reuse an execution, redrive requires a key, S3 reports reject conflicting overwrite, and DynamoDB acknowledgment is conditional.
+- **Safe to run.** The IAM policy omits cleanup permissions, executions pin immutable Lambda versions, and scanners have isolated timeouts.
+
+**Evidence:** An 80% coverage gate, botocore Stubber contract tests, and an opt-in multi-region release gate against direct AWS inventory reads.
+
+**Not claimed:** Invoice-accurate costs or realized savings.
 
 ## Production architecture
 
@@ -17,6 +35,8 @@ immutable scanner/finalizer Lambda versions, so in-flight executions retain thei
 separate 240-second Lambda timeout. Workflow task timeout does not cancel a running
 Lambda; the function timeout is the hard execution boundary. Local threaded scans
 use a shared deadline and isolated evidence but cannot kill arbitrary blocked threads.
+Each timed-out task has one delayed retry after the 330-second stage lease expires;
+the workflow has a 3,600-second overall timeout. Validate this recovery in staging.
 
 ## Supported discovery and limitations
 
@@ -45,6 +65,9 @@ It is not an AWS invoice or realized savings. Unknown prices are null on individ
 `unpriced_resources` and `pricing_complete` disclose gaps. A subtotal below the alert
 threshold cannot establish low waste when coverage or pricing is incomplete; `high_waste`
 is then null. No usable scan/estimation produces a null subtotal.
+`pricing_status` is `not_applicable` when there are no findings to price, `complete`
+when all findings have complete prices, and `incomplete` otherwise. Empty findings
+do not establish catalog verification.
 
 Static defaults are illustrative approximations, not dated current regional quotes.
 The SAM stack defaults to live catalog pricing. A failed live lookup remains unpriced;
@@ -140,7 +163,8 @@ Version 2 results preserve compatible legacy field names while correcting their 
   includes attempt and page counts so partial pagination remains inspectable.
 - pricing.rate_evidence records the catalog SKU, rate code, unit, effective date,
   observation time, region and price-defining attributes when available.
-  pricing_verified requires live catalog evidence for every priced component.
+  pricing_verified requires complete live catalog evidence for every priced component
+  and at least one priced finding.
 - archive_uri points to the actual full report; delivery records archive/notification outcomes.
 
 Scheduled invocation returns `accepted`, run_id and execution_arn, not a final report.
@@ -164,13 +188,19 @@ and pricing coverage; it does not yet record human acceptance, cleanup or realiz
 Artifacts are under `reports/<account>/<region>/<run_id>/`:
 
 - attempts/<scanner>/<lease>.json: immutable evidence for each attempt.
-- findings.json: full scanner outputs, priced findings and compliance.
+- findings.json: immutable prepared analysis, full scanner outputs, priced findings,
+  compliance and report text used for delivery retries. Its write limit matches the
+  bounded retry read limit.
 - report.md: complete ranked report, never truncated at 500 rows.
 - manifest.json: final delivery/application outcomes known when it was written.
 
-Finalization reads at most `MAX_FINALIZER_INPUT_BYTES` (1 KiB to 2 MiB total by default).
+Finalization reads at most `MAX_FINALIZER_INPUT_BYTES` (16 MiB by default,
+configurable from 1 KiB to 64 MiB) across scanner attempts.
 Oversized artifacts are marked failed for that scanner and skipped, so finalization stays bounded
 and still reports the remaining scanner results.
+The 2,000-resource per-scanner inventory guard is not a fleet-size guarantee: large
+tag sets and findings can still exceed the byte budget. Qualify actual artifact sizes
+in staging before increasing either limit.
 
 SNS receives a bounded summary with an exact S3 reference. Reports are generated before
 notification; their own future delivery outcome lives in the final manifest, not the report.

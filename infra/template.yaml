@@ -23,9 +23,9 @@ Parameters:
     MinValue: 30
   FinalizerInputBytes:
     Type: Number
-    Default: 2097152
+    Default: 16777216
     MinValue: 1024
-    MaxValue: 2097152
+    MaxValue: 67108864
   KmsKeyArn:
     Type: String
     Default: ''
@@ -176,12 +176,19 @@ Resources:
             Action:
             - s3:PutObject
             Resource:
-              Fn::Sub: ${ReportBucket.Arn}/reports/*
+              Fn::Sub: ${ReportBucket.Arn}/reports/*/attempts/*
           - Effect: Allow
             Action:
             - s3:GetObject
             Resource:
               Fn::Sub: ${ReportBucket.Arn}/reports/*/attempts/*
+          - Effect: Allow
+            Action:
+            - s3:ListBucket
+            Resource:
+              Fn::GetAtt:
+              - ReportBucket
+              - Arn
           - Fn::If:
             - HasKms
             - Effect: Allow
@@ -268,6 +275,13 @@ Resources:
             - s3:GetObject
             Resource:
               Fn::Sub: ${ReportBucket.Arn}/reports/*
+          - Effect: Allow
+            Action:
+            - s3:ListBucket
+            Resource:
+              Fn::GetAtt:
+              - ReportBucket
+              - Arn
           - Effect: Allow
             Action:
             - pricing:GetProducts
@@ -385,7 +399,7 @@ Resources:
       Runtime: python3.12
       Architectures:
       - x86_64
-      MemorySize: 512
+      MemorySize: 2048
       Timeout: 240
       Role:
         Fn::GetAtt:
@@ -619,6 +633,7 @@ Resources:
       - Ref: HealthTopic
   MissingCompletionAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: ScheduleOn
     Properties:
       Namespace: AWSWasteHunter
       MetricName: RunsCompleted
@@ -855,7 +870,7 @@ Resources:
               {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{"title":"Finding coverage","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","Resources","Service","waste-hunter","Deployment","${AWS::StackName}",{"stat":"Sum","label":"Candidates"}],[".","InventoryResources",".",".",".",".",{"stat":"Sum","label":"Inventory"}],[".","PricedResources",".",".",".",".",{"stat":"Sum","label":"Priced"}],[".","UnpricedFindings",".",".",".",".",{"stat":"Sum","label":"Unpriced"}],[".","NoMetrics",".",".",".",".",{"stat":"Sum","label":"Missing metrics"}]]}},
               {"type":"metric","x":0,"y":6,"width":12,"height":6,"properties":{"title":"Errors and delivery","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","ScanErrors","Service","waste-hunter","Deployment","${AWS::StackName}",{"stat":"Sum"}],[".","DeliveryErrors",".",".",".",".",{"stat":"Sum"}]]}},
               {"type":"metric","x":12,"y":6,"width":12,"height":6,"properties":{"title":"Scanner reliability","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","ScannerFailures","Service","waste-hunter","Deployment","${AWS::StackName}","Scanner","scan_unattached_ebs",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_idle_ec2",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_unused_elb",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_stopped_rds",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_idle_rds",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_unattached_eips",{"stat":"Sum"}],[".","ScannerFailures",".",".",".",".",".","scan_orphaned_snapshots",{"stat":"Sum"}]]}},
-              {"type":"metric","x":0,"y":12,"width":24,"height":6,"properties":{"title":"Finalizer input volume vs 2 MiB aggregate cap","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","FinalizerInputBytes","Service","waste-hunter","Deployment","${AWS::StackName}",{"stat":"p95","label":"Input bytes p95"}],[".","FinalizerInputBytes",".",".",".",".",{"stat":"Maximum","label":"Input bytes max"}],[".","ArtifactSizeRejections",".",".",".",".",{"stat":"Sum","label":"Rejected scanner artifacts"}]],"annotations":{"horizontal":[{"label":"2 MiB aggregate read cap","value":2097152}]}}},
+              {"type":"metric","x":0,"y":12,"width":24,"height":6,"properties":{"title":"Finalizer input volume vs 16 MiB default aggregate read cap","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","FinalizerInputBytes","Service","waste-hunter","Deployment","${AWS::StackName}",{"stat":"p95","label":"Input bytes p95"}],[".","FinalizerInputBytes",".",".",".",".",{"stat":"Maximum","label":"Input bytes max"}],[".","ArtifactSizeRejections",".",".",".",".",{"stat":"Sum","label":"Rejected scanner artifacts"}]],"annotations":{"horizontal":[{"label":"16 MiB default read cap","value":16777216}]}}},
               {"type":"metric","x":0,"y":18,"width":24,"height":6,"properties":{"title":"Scanner artifact size p95","region":"${AWS::Region}","view":"timeSeries","metrics":[["AWSWasteHunter","ScannerArtifactBytes","Service","waste-hunter","Deployment","${AWS::StackName}","Scanner","scan_unattached_ebs",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_idle_ec2",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_unused_elb",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_stopped_rds",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_idle_rds",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_unattached_eips",{"stat":"p95"}],[".","ScannerArtifactBytes",".",".",".",".",".","scan_orphaned_snapshots",{"stat":"p95"}]]}}
             ]
           }

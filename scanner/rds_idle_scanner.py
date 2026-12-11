@@ -234,8 +234,11 @@ def scan_idle_rds():
                         arn=i.get("DBInstanceArn"),
                         reason="idle-low-cpu-connections",
                         tags=normalize_tags(
-                            tag_map.get(i.get("DBInstanceArn"), {}), source=f"rds:{iid}"
+                            tag_map.get(i.get("DBInstanceArn")), source=f"rds:{iid}"
                         ),
+                        tags_status="known"
+                        if tag_map.get(i.get("DBInstanceArn")) is not None
+                        else "unknown",
                         engine=i.get("Engine", ""),
                         instance_class=i.get("DBInstanceClass", ""),
                         parent_id=i.get("DBClusterIdentifier"),

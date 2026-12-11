@@ -64,7 +64,7 @@ CI defines those build/import checks; its remote execution has not been verified
 
 - Failed duplicate executions now report their terminal state. A fresh retry requires
   the original idempotency key plus a new unique redrive key.
-- Finalizer reads have a 2 MiB aggregate cap; oversized artifacts are explicit failed
+- Finalizer reads have a 16 MiB default aggregate cap (64 MiB maximum); oversized artifacts are explicit failed
   scanner outcomes and are not loaded into memory.
 - Each attempted discovery API records status, attempts and incomplete reasons. Missing
   required calls and incomplete metric coverage mark the scanner incomplete.

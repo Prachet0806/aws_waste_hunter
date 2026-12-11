@@ -7,8 +7,9 @@ as insufficient evidence. Regression tests cover the audit's classification, pri
 archive, size-accounting, identity, lease and workflow failures.
 
 Finalizer size profiles generate scanner-shaped inventory records for 10 resources × 7 scanners,
-1,000 × 7, and 10,000 × 1. They serialize to 23,121 B, 2,150,631 B, and 3,070,233 B respectively;
-the latter two exceed the 2 MiB aggregate cap. These are deterministic synthetic bounds, not
+1,000 × 7, and 10,000 × 1. They serialize to 23,121 B, 2,150,631 B, and 3,070,233 B respectively.
+The latter two exceed an explicit 2 MiB test budget; the 10,000-resource artifact fits the
+16 MiB deployed default. These are deterministic synthetic bounds, not
 measurements from customer accounts. Scanner `ScannerArtifactBytes` and per-run
 `FinalizerInputBytes`/`ArtifactSizeRejections` metrics support deployed sizing; use those real
 distributions before changing the cap.

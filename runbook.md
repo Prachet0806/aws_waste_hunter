@@ -30,8 +30,8 @@ The Operations dashboard shows those run, coverage, pricing and scanner-health m
 It does not show realized savings or recommendation acceptance because no human feedback
 ingestion path exists yet.
 Confirm HealthEmail and ReportEmail subscriptions and exercise each alarm in staging.
-A disabled schedule can produce the missing-completion alarm; suppress that alarm during
-approved maintenance rather than silently considering the pipeline healthy.
+The missing-completion alarm is provisioned only when the schedule is enabled.
+For approved maintenance, disable scheduling and confirm other failure alarms remain active.
 
 For a dedicated sandbox account, deploy `infra/cost-anomaly-sandbox.yaml` once with a
 billing/deployment role and an operator email. Confirm the subscription and inspect
@@ -66,7 +66,11 @@ scanner attempts use unique artifact keys. Conditional writes prevent stale owne
 acknowledging another attempt. Scanner and finalizer exceptions release owned leases;
 transient persistence errors retry with bounded backoff. Scanner analysis errors retain
 attempt evidence before retry. A release failure preserves the original error and lease expiry.
-An abrupt timeout can leave a lease until expiry; investigate before replaying.
+An abrupt timeout can leave a lease until expiry. The 330-second lease and delayed,
+single timeout retry allow the prior 270-second scanner or 240-second finalizer Lambda
+to stop before a new attempt acquires the stage. Verify this in staging before relying
+on automatic recovery. A retry reuses the prepared analysis or completed manifest;
+an ambiguous SNS publish can still produce a duplicate notification.
 SNS is standard at-least-once delivery and may duplicate after an ambiguous publish
 acknowledgment. The stable run_id message attribute lets automated subscribers deduplicate;
 human email subscribers should check the run ID before acting.
@@ -79,8 +83,9 @@ reusing that redrive_key returns the same execution. A successful duplicate retu
 completed and does not publish a second report.
 
 The finalizer checks artifact size before reading and has a configurable aggregate budget
-from 1 KiB to 2 MiB. Oversized artifacts become explicit failed scanner results while the
+from 1 KiB to 64 MiB (16 MiB by default). Oversized artifacts become explicit failed scanner results while the
 finalizer continues with the remaining bounded artifacts and produces a partial report.
+Permanent read and parse errors also become failed scanner results; transient S3 errors retry.
 
 ## Financial review
 

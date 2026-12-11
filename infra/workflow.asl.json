@@ -1,7 +1,7 @@
 {
   "Comment": "Production scanner isolation; data stays in scoped S3 artifacts",
   "StartAt": "Scan",
-  "TimeoutSeconds": 1200,
+  "TimeoutSeconds": 3600,
   "States": {
     "Scan": {
       "Type": "Map",
@@ -53,6 +53,16 @@
                 "IntervalSeconds": 10,
                 "BackoffRate": 2,
                 "MaxAttempts": 2
+              },
+              {
+                "ErrorEquals": [
+                  "Sandbox.Timedout",
+                  "Lambda.Unknown",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 340,
+                "BackoffRate": 2,
+                "MaxAttempts": 1
               }
             ],
             "Catch": [
@@ -107,6 +117,16 @@
           "IntervalSeconds": 10,
           "BackoffRate": 2,
           "MaxAttempts": 2
+        },
+        {
+          "ErrorEquals": [
+            "Sandbox.Timedout",
+            "Lambda.Unknown",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 340,
+          "BackoffRate": 2,
+          "MaxAttempts": 1
         }
       ],
       "Next": "Outcome"

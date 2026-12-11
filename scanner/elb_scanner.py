@@ -86,9 +86,9 @@ def _get_batch_tags(arns):
                 tag_map[arn] = normalize_tags(tags, source=f"elb:{arn}")
         except Exception as e:
             log_and_skip(f"elb-tags-chunk({len(chunk)})", "describe_tags error", e)
-            # Fail-open: empty tags for this chunk
+            # Unknown tags cannot establish that an exclusion rule is absent.
             for arn in chunk:
-                tag_map.setdefault(arn, {})
+                tag_map.setdefault(arn, None)
 
     return tag_map
 
@@ -111,7 +111,7 @@ def _get_batch_tags_classic(names):
                 f"elb-classic-tags-chunk({len(chunk)})", "describe_tags error", e
             )
             for name in chunk:
-                tag_map.setdefault(name, {})
+                tag_map.setdefault(name, None)
 
     return tag_map
 
@@ -326,7 +326,10 @@ def scan_unused_elb():
                         reason=lb.get(
                             "usage_evidence", "zero-traffic-review-dependencies"
                         ),
-                        tags=tag_map.get(lb["LoadBalancerArn"], {}),
+                        tags=tag_map.get(lb["LoadBalancerArn"]) or {},
+                        tags_status="known"
+                        if tag_map.get(lb["LoadBalancerArn"]) is not None
+                        else "unknown",
                         lb_type=str(lb_type).upper(),
                         scheme=lb.get("Scheme", "") or "",
                     )
@@ -369,7 +372,10 @@ def scan_unused_elb():
                         reason=lb.get(
                             "usage_evidence", "zero-traffic-review-dependencies"
                         ),
-                        tags=classic_tag_map.get(lb_name, {}),
+                        tags=classic_tag_map.get(lb_name) or {},
+                        tags_status="known"
+                        if classic_tag_map.get(lb_name) is not None
+                        else "unknown",
                         lb_type="CLASSIC",
                         scheme=lb.get("Scheme", "") or "",
                     )

@@ -71,7 +71,7 @@ class RunStore:
         self.client = client or get_client("dynamodb")
         self.table = os.environ["RUN_TABLE"]
 
-    def acquire(self, run_id, stage, seconds=900):
+    def acquire(self, run_id, stage, seconds=330):
         key = f"{run_id}/{stage}"
         token = uuid.uuid4().hex
         now = int(time.time())

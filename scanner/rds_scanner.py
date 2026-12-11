@@ -69,7 +69,10 @@ def scan_stopped_rds():
                         az=first_az,
                         arn=c.get("DBClusterArn"),
                         reason="stopped",
-                        tags=cluster_tag_map.get(c.get("DBClusterArn"), {}),
+                        tags=cluster_tag_map.get(c.get("DBClusterArn")) or {},
+                        tags_status="known"
+                        if cluster_tag_map.get(c.get("DBClusterArn")) is not None
+                        else "unknown",
                         engine=c.get("Engine", "") or "",
                     )
                 )
@@ -118,7 +121,10 @@ def scan_stopped_rds():
                         az=az,
                         arn=i.get("DBInstanceArn"),
                         reason="stopped",
-                        tags=instance_tag_map.get(i.get("DBInstanceArn"), {}),
+                        tags=instance_tag_map.get(i.get("DBInstanceArn")) or {},
+                        tags_status="known"
+                        if instance_tag_map.get(i.get("DBInstanceArn")) is not None
+                        else "unknown",
                         engine=i.get("Engine", "") or "",
                         instance_class=i.get("DBInstanceClass", "") or "",
                         storage_gb=i.get("AllocatedStorage"),

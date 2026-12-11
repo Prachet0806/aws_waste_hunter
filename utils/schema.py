@@ -29,6 +29,7 @@ def build_resource(
     reason="",
     age_days=None,
     tags=None,
+    tags_status="known",
     **details,
 ):
     from utils.scan_context import CURRENT
@@ -46,7 +47,7 @@ def build_resource(
         "tags": normalize_tags(tags),
         "details": dict(details),
         "confidence": "review",
-        "tags_status": "known",
+        "tags_status": tags_status,
     }
     if arn:
         resource["arn"] = arn

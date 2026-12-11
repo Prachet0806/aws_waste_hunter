@@ -107,8 +107,13 @@ def _verify_full_run(session, execution, require_findings=False):
     result = json.loads(execution["output"])
     assert result["status"] == "ok", result
     assert result["discovery_complete"] is True, result
-    assert result["pricing_complete"] is True, result
-    assert result["pricing_verified"] is True, result
+    if result["resources"]:
+        assert result["pricing_complete"] is True, result
+        assert result["pricing_verified"] is True, result
+    else:
+        assert result["pricing_status"] == "not_applicable", result
+        assert result["pricing_complete"] is False, result
+        assert result["pricing_verified"] is False, result
     if require_findings:
         assert result["resources"] > 0 and result["priced_resources"] > 0
     assert result["delivery"] == {"archive": True, "notification": True}
@@ -130,6 +135,23 @@ def _verify_full_run(session, execution, require_findings=False):
     return result
 
 
+def _verify_region_catalog_rate(region):
+    """Qualify one supported regional rate even when discovery finds no waste."""
+    from cost_engine.estimator import (
+        PRICE_EVIDENCE,
+        PRICE_SOURCE,
+        clear_price_cache,
+        get_price,
+    )
+
+    clear_price_cache()
+    rate = get_price("EBS", region, "live", volume_type="gp3")
+    evidence = PRICE_EVIDENCE.get() or {}
+    assert rate is not None and rate >= 0, region
+    assert PRICE_SOURCE.get() == "live-catalog", region
+    assert evidence.get("sku") and evidence.get("observed_at"), evidence
+
+
 def test_three_consecutive_complete_scans_including_recovery():
     account_id = os.environ["STAGING_ACCOUNT_ID"]
     stack = os.environ["STAGING_STACK_NAME"]
@@ -139,6 +161,7 @@ def test_three_consecutive_complete_scans_including_recovery():
     function = f"{stack}-StarterFunction"
     primary = boto3.Session(region_name=regions[0])
     assert primary.client("sts").get_caller_identity()["Account"] == account_id
+    _verify_region_catalog_rate(regions[0])
 
     identity = "release-recovery-" + uuid.uuid4().hex
     interrupted = _invoke(primary, function, {"idempotency_key": identity})
@@ -171,6 +194,7 @@ def test_three_consecutive_complete_scans_including_recovery():
     for region in regions[1:]:
         session = boto3.Session(region_name=region)
         assert session.client("sts").get_caller_identity()["Account"] == account_id
+        _verify_region_catalog_rate(region)
         started = _invoke(
             session, function, {"idempotency_key": "release-region-" + uuid.uuid4().hex}
         )
