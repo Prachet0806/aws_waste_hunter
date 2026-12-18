@@ -6,6 +6,7 @@ import time
 from delivery.s3_archiver import archive_json
 from lambda_handler import run_scanner, scanners
 from utils.config import Config
+from utils.logging_config import bind_log_context
 from utils.run_store import RunStore, release_on_failure
 
 
@@ -16,6 +17,7 @@ class RetryableScanError(RuntimeError):
 def handler(event, context):
     config = Config(**event["config"])
     name = event["scanner"]
+    bind_log_context(run_id=event["run_id"], scanner=name, account_id=event["account_id"])
     registry = dict(scanners())
     if name not in registry:
         raise ValueError("Unknown scanner")

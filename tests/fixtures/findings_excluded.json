@@ -1,0 +1,31 @@
+{
+ "findings": [
+  {
+   "id": "vol-0e0e0e0e0e0e0e001",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 12.0,
+   "age_days": 30,
+   "tags": {
+    "owner": "team-b",
+    "waste-hunter:exclude": "true"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-0e0e0e0e0e0e0e001"
+  },
+  {
+   "id": "eipalloc-0e0e0e0e0e0e0",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 3.6,
+   "age_days": 15,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0e0e0e0e0e0e0"
+  }
+ ]
+}

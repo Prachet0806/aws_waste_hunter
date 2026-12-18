@@ -40,7 +40,8 @@ def validate(target):
             "expected = json.loads(sys.argv[2]); "
             "assert all(metadata.version(name) == version for name, version in expected.items()), 'Dependency lock mismatch'; "
             "import lambda_handler; "
-            "import orchestration.start_run, orchestration.scanner_handler, orchestration.finalize_run; "
+            "import orchestration.start_run, orchestration.scanner_handler, orchestration.finalize_run, "
+            "orchestration.attribute, orchestration.summarize, orchestration.deliver, orchestration.pre_traffic_hook; "
             "from utils.config import Config; Config.load()",
             str(target),
             json.dumps(expected),

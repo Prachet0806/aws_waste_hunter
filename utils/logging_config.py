@@ -6,6 +6,16 @@ import os
 import sys
 import time
 
+# One invocation at a time per Lambda process, so a module dict (unlike a contextvar)
+# also reaches worker threads. Handlers replace it at the start of each invocation.
+LOG_CONTEXT = {}
+
+
+def bind_log_context(**fields):
+    """Attach run_id/scanner/account_id to every later log line of this invocation."""
+    LOG_CONTEXT.clear()
+    LOG_CONTEXT.update({k: v for k, v in fields.items() if v is not None})
+
 
 class JsonFormatter(logging.Formatter):
     def format(self, record):
@@ -13,6 +23,7 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
+            **LOG_CONTEXT,
         }
         if hasattr(record, "result"):
             output["result"] = record.result
@@ -38,6 +49,41 @@ def setup_logging(name=None, force=False):
     logger = logging.getLogger(name) if name else root
     logger.setLevel(level)
     return logger
+
+
+def _deployment(run_id=None):
+    deployment = os.getenv("DEPLOYMENT_ID", "local")
+    # Pre-traffic hook runs are real but synthetic; keep them off the run alarms.
+    return deployment + "-hook" if str(run_id or "").startswith("hook-") else deployment
+
+
+def emit(metrics, dimensions=None, **properties):
+    """Print one EMF record. metrics: {name: (value, unit)}. Never use IDs as dimensions."""
+    dimensions = {"Deployment": _deployment(properties.get("run_id")), **(dimensions or {})}
+    print(
+        json.dumps(
+            {
+                "_aws": {
+                    "Timestamp": int(time.time() * 1000),
+                    "CloudWatchMetrics": [
+                        {
+                            "Namespace": "AWSWasteHunter",
+                            "Dimensions": [list(dimensions)],
+                            "Metrics": [
+                                {"Name": name, "Unit": unit}
+                                for name, (_, unit) in metrics.items()
+                            ],
+                        }
+                    ],
+                },
+                **dimensions,
+                **properties,
+                **{name: value for name, (value, _) in metrics.items()},
+            },
+            default=str,
+            allow_nan=False,
+        )
+    )
 
 
 def emit_metrics(result):
@@ -68,7 +114,7 @@ def emit_metrics(result):
                     ],
                 },
                 "Service": "waste-hunter",
-                "Deployment": os.getenv("DEPLOYMENT_ID", "local"),
+                "Deployment": _deployment(result.get("run_id")),
                 "run_id": result.get("run_id"),
                 **values,
             },

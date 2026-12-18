@@ -5,32 +5,18 @@ import os
 import time
 
 from lambda_handler import MAX_MANIFEST_BYTES, finalize
+from orchestration.run_artifacts import load_json as _load_existing
 from utils.aws_factory import get_client
 from utils.config import Config
+from utils.logging_config import bind_log_context
 from utils.run_store import RunStore, is_transient_stage_error, release_on_failure
-
-
-def _load_existing(s3, bucket, key, max_bytes):
-    """Read a run-owned artifact if present; never mistake access errors for absence."""
-    try:
-        size = s3.head_object(Bucket=bucket, Key=key).get("ContentLength")
-    except Exception as exc:
-        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
-        if code in {"404", "NoSuchKey", "NotFound"}:
-            return None
-        raise
-    if not isinstance(size, int) or size < 0 or size > max_bytes:
-        raise ValueError("Existing run artifact exceeds the replay read budget")
-    response = s3.get_object(Bucket=bucket, Key=key)
-    with response["Body"] as body:
-        content = body.read(max_bytes + 1)
-    if len(content) != size:
-        raise ValueError("Existing run artifact changed during replay")
-    return json.loads(content)
 
 
 def handler(event, context):
     config = Config(**event["config"])
+    bind_log_context(run_id=event["run_id"], account_id=event["account_id"])
+    # Delivery moved to the workflow's Deliver step, after the AI summary.
+    stage = {"notify": False, "expected": event.get("scanners")}
     store = RunStore()
     token, previous = store.acquire(event["run_id"], "finalize")
     if previous is not None:
@@ -75,6 +61,7 @@ def handler(event, context):
                 time.monotonic()
                 + max(0, context.get_remaining_time_in_millis() / 1000 - 5),
                 prepared=prepared,
+                **stage,
             )
             store.finish(event["run_id"], "finalize", token, result)
             return result
@@ -183,6 +170,7 @@ def handler(event, context):
             event["run_id"],
             time.monotonic()
             + max(0, context.get_remaining_time_in_millis() / 1000 - 5),
+            **stage,
         )
         store.finish(event["run_id"], "finalize", token, result)
         # Terminal application outcomes are explicit; the workflow chooses Fail.

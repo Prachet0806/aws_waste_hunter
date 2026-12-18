@@ -335,13 +335,9 @@ def test_artifact_build_allowlist_and_workflow_contract(tmp_path):
         "RetryableStageError" in rule["ErrorEquals"]
         for rule in workflow["States"]["Finalize"]["Retry"]
     )
-    assert (
-        "AWS_REGION"
-        not in template["Resources"]["ScannerFunction"]["Properties"]["Environment"][
-            "Variables"
-        ]
-    )
-    statements = template["Resources"]["FinalizerRole"]["Properties"]["Policies"][0][
+    assert "AWS_REGION" not in template["Globals"]["Function"]["Environment"]["Variables"]
+    assert "Environment" not in template["Resources"]["ScannerFunction"]["Properties"]
+    statements = template["Resources"]["DeliverRole"]["Properties"]["Policies"][0][
         "PolicyDocument"
     ]["Statement"]
     assert next(s for s in statements if "sns:Publish" in s.get("Action", []))[
@@ -669,7 +665,7 @@ def test_concurrent_run_store_claims_grant_only_one_stage_lease(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("failure_stage", ["s3", "sns", "manifest"])
+@pytest.mark.parametrize("failure_stage", ["s3", "manifest"])
 def test_transient_finalizer_side_effect_is_retried_without_terminal_ack(
     monkeypatch, failure_stage
 ):
@@ -747,13 +743,11 @@ def test_transient_finalizer_side_effect_is_retried_without_terminal_ack(
 
     result = finalize_run.handler(ev, context)
 
-    assert result["delivery"]["notification"] is True
+    # The workflow's Deliver step notifies; the finalizer only archives.
+    assert result["delivery"]["notification"] is False
+    assert result["delivery"]["notification_deferred"] is True
     store.finish.assert_called_once_with("stable-run", "finalize", "lease-2", result)
-    if failure_stage in {"sns", "manifest"}:
-        assert len(publish_attempts) == 2
-        assert [
-            p["MessageAttributes"]["run_id"]["StringValue"] for p in publish_attempts
-        ] == ["stable-run", "stable-run"]
+    assert publish_attempts == []
 
 
 def test_artifact_smoke_rejects_missing_dependencies(tmp_path):

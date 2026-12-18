@@ -1,0 +1,844 @@
+{
+ "findings": [
+  {
+   "id": "vol-00000000000000001",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 1.0,
+   "age_days": 10,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000001"
+  },
+  {
+   "id": "snap-00000000000000002",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 8.91,
+   "age_days": 13,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000002"
+  },
+  {
+   "id": "eipalloc-0000000000003",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 16.82,
+   "age_days": 16,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000003"
+  },
+  {
+   "id": "i-00000000000000004",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 24.73,
+   "age_days": 19,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000004"
+  },
+  {
+   "id": "vol-00000000000000005",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 32.64,
+   "age_days": 22,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000005"
+  },
+  {
+   "id": "snap-00000000000000006",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 40.55,
+   "age_days": 25,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000006"
+  },
+  {
+   "id": "eipalloc-0000000000007",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 48.46,
+   "age_days": 28,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000007"
+  },
+  {
+   "id": "i-00000000000000008",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 56.37,
+   "age_days": 31,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000008"
+  },
+  {
+   "id": "vol-00000000000000009",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 7.78,
+   "age_days": 34,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000009"
+  },
+  {
+   "id": "snap-0000000000000000a",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 15.69,
+   "age_days": 37,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000000a"
+  },
+  {
+   "id": "eipalloc-000000000000b",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 23.6,
+   "age_days": 40,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000000b"
+  },
+  {
+   "id": "i-0000000000000000c",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 31.51,
+   "age_days": 43,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-0000000000000000c"
+  },
+  {
+   "id": "vol-0000000000000000d",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 39.42,
+   "age_days": 46,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-0000000000000000d"
+  },
+  {
+   "id": "snap-0000000000000000e",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 47.33,
+   "age_days": 49,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000000e"
+  },
+  {
+   "id": "eipalloc-000000000000f",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 55.24,
+   "age_days": 52,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000000f"
+  },
+  {
+   "id": "i-00000000000000010",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 6.65,
+   "age_days": 55,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000010"
+  },
+  {
+   "id": "vol-00000000000000011",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 14.56,
+   "age_days": 58,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000011"
+  },
+  {
+   "id": "snap-00000000000000012",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 22.47,
+   "age_days": 61,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000012"
+  },
+  {
+   "id": "eipalloc-0000000000013",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 30.38,
+   "age_days": 64,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000013"
+  },
+  {
+   "id": "i-00000000000000014",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 38.29,
+   "age_days": 67,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000014"
+  },
+  {
+   "id": "vol-00000000000000015",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 46.2,
+   "age_days": 70,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000015"
+  },
+  {
+   "id": "snap-00000000000000016",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 54.11,
+   "age_days": 73,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000016"
+  },
+  {
+   "id": "eipalloc-0000000000017",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 5.52,
+   "age_days": 76,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000017"
+  },
+  {
+   "id": "i-00000000000000018",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 13.43,
+   "age_days": 79,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000018"
+  },
+  {
+   "id": "vol-00000000000000019",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 21.34,
+   "age_days": 82,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000019"
+  },
+  {
+   "id": "snap-0000000000000001a",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 29.25,
+   "age_days": 85,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000001a"
+  },
+  {
+   "id": "eipalloc-000000000001b",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 37.16,
+   "age_days": 88,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000001b"
+  },
+  {
+   "id": "i-0000000000000001c",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 45.07,
+   "age_days": 91,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-0000000000000001c"
+  },
+  {
+   "id": "vol-0000000000000001d",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 52.98,
+   "age_days": 94,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-0000000000000001d"
+  },
+  {
+   "id": "snap-0000000000000001e",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 4.39,
+   "age_days": 97,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000001e"
+  },
+  {
+   "id": "eipalloc-000000000001f",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 12.3,
+   "age_days": 100,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000001f"
+  },
+  {
+   "id": "i-00000000000000020",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 20.21,
+   "age_days": 103,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000020"
+  },
+  {
+   "id": "vol-00000000000000021",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 28.12,
+   "age_days": 106,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000021"
+  },
+  {
+   "id": "snap-00000000000000022",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 36.03,
+   "age_days": 109,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000022"
+  },
+  {
+   "id": "eipalloc-0000000000023",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 43.94,
+   "age_days": 112,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000023"
+  },
+  {
+   "id": "i-00000000000000024",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 51.85,
+   "age_days": 115,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000024"
+  },
+  {
+   "id": "vol-00000000000000025",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 3.26,
+   "age_days": 118,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000025"
+  },
+  {
+   "id": "snap-00000000000000026",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 11.17,
+   "age_days": 121,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000026"
+  },
+  {
+   "id": "eipalloc-0000000000027",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 19.08,
+   "age_days": 124,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000027"
+  },
+  {
+   "id": "i-00000000000000028",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 26.99,
+   "age_days": 127,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000028"
+  },
+  {
+   "id": "vol-00000000000000029",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 34.9,
+   "age_days": 130,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000029"
+  },
+  {
+   "id": "snap-0000000000000002a",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 42.81,
+   "age_days": 133,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000002a"
+  },
+  {
+   "id": "eipalloc-000000000002b",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 50.72,
+   "age_days": 136,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000002b"
+  },
+  {
+   "id": "i-0000000000000002c",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 2.13,
+   "age_days": 139,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-0000000000000002c"
+  },
+  {
+   "id": "vol-0000000000000002d",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 10.04,
+   "age_days": 142,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-0000000000000002d"
+  },
+  {
+   "id": "snap-0000000000000002e",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 17.95,
+   "age_days": 145,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000002e"
+  },
+  {
+   "id": "eipalloc-000000000002f",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 25.86,
+   "age_days": 148,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000002f"
+  },
+  {
+   "id": "i-00000000000000030",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 33.77,
+   "age_days": 151,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000030"
+  },
+  {
+   "id": "vol-00000000000000031",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 41.68,
+   "age_days": 154,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000031"
+  },
+  {
+   "id": "snap-00000000000000032",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 49.59,
+   "age_days": 157,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000032"
+  },
+  {
+   "id": "eipalloc-0000000000033",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 1.0,
+   "age_days": 160,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000033"
+  },
+  {
+   "id": "i-00000000000000034",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 8.91,
+   "age_days": 163,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000034"
+  },
+  {
+   "id": "vol-00000000000000035",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 16.82,
+   "age_days": 166,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000035"
+  },
+  {
+   "id": "snap-00000000000000036",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 24.73,
+   "age_days": 169,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-00000000000000036"
+  },
+  {
+   "id": "eipalloc-0000000000037",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 32.64,
+   "age_days": 172,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-0000000000037"
+  },
+  {
+   "id": "i-00000000000000038",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 40.55,
+   "age_days": 175,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-00000000000000038"
+  },
+  {
+   "id": "vol-00000000000000039",
+   "type": "EBS",
+   "region": "ap-south-1",
+   "reason": "Unattached gp3 volume",
+   "monthly_cost": 48.46,
+   "age_days": 178,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EBS:vol-00000000000000039"
+  },
+  {
+   "id": "snap-0000000000000003a",
+   "type": "SNAPSHOT",
+   "region": "ap-south-1",
+   "reason": "Snapshot of a deleted volume",
+   "monthly_cost": 56.37,
+   "age_days": 181,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:SNAPSHOT:snap-0000000000000003a"
+  },
+  {
+   "id": "eipalloc-000000000003b",
+   "type": "EIP",
+   "region": "ap-south-1",
+   "reason": "Unassociated Elastic IP",
+   "monthly_cost": 7.78,
+   "age_days": 184,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EIP:eipalloc-000000000003b"
+  },
+  {
+   "id": "i-0000000000000003c",
+   "type": "EC2",
+   "region": "ap-south-1",
+   "reason": "Instance stopped for 30 days",
+   "monthly_cost": 15.69,
+   "age_days": 187,
+   "tags": {
+    "owner": "team-a",
+    "env": "dev",
+    "cost-center": "cc1"
+   },
+   "resource_key": "aws:123456789012:ap-south-1:EC2:i-0000000000000003c"
+  }
+ ]
+}

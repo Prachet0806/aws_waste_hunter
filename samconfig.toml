@@ -1,0 +1,22 @@
+# Account-specific values (artifact bucket, CloudFormation execution role) come from
+# GitHub Actions variables via --s3-bucket/--role-arn, so nothing account-specific is
+# committed. Report/health email subscriptions are added by hand in the SNS console.
+version = 0.1
+
+[staging.deploy.parameters]
+stack_name = "waste-hunter-staging"
+region = "ap-south-1"
+capabilities = "CAPABILITY_IAM CAPABILITY_AUTO_EXPAND"
+confirm_changeset = false
+fail_on_empty_changeset = false
+parameter_overrides = "Environment=staging ScheduleEnabled=false LogRetentionDays=7 EnableAlarms=false"
+tags = "Project=\"waste-hunter\" Environment=\"staging\""
+
+[prod.deploy.parameters]
+stack_name = "waste-hunter-prod"
+region = "ap-south-1"
+capabilities = "CAPABILITY_IAM CAPABILITY_AUTO_EXPAND"
+confirm_changeset = false
+fail_on_empty_changeset = false
+parameter_overrides = "Environment=prod ScheduleEnabled=true LogRetentionDays=30 EnableAlarms=true"
+tags = "Project=\"waste-hunter\" Environment=\"prod\""

@@ -6,18 +6,28 @@ A read-only FinOps scanner that **reports what it cannot know as clearly as what
 
 ```mermaid
 flowchart LR
-  S[Regional scanners] --> E[Findings and coverage evidence]
-  P[Live AWS price catalog] --> E
-  E --> F[Finalizer]
-  F --> R[Immutable report and manifest]
-  F --> U[Unknown coverage or price stays unknown]
+  S[Scan: 7 isolated scanners] --> F[Finalize: price, report, archive]
+  F -->|status failed| D
+  F --> A[Attribute: CloudTrail creator]
+  A --> M[Summarize: Bedrock, validated]
+  M -->|any error| T[TemplateSummary]
+  M --> D[Deliver: SNS email]
+  T --> D
+  D --> O{Outcome}
 ```
+
+**LLM explains, deterministic core decides.** The model writes the headline, picks up to
+five resources and explains why. It never produces numbers: costs, counts and IDs are
+attached by code from the report, every `resource_id` it returns must exist in the
+findings, money figures in its text are rejected, and destructive advice on an excluded
+resource is rejected. Any failure (throttling, timeout, bad JSON, a hallucinated ID)
+falls back to the deterministic template email and fires `SummaryFallbackAlarm`.
 
 **What's different**
 
 - **Unknowns stay unknown.** Unpriced rows are null; `high_waste` is null if discovery or pricing is incomplete. Failed live price lookup does not use illustrative prices.
 - **Runs are idempotent.** Duplicate triggers reuse an execution, redrive requires a key, S3 reports reject conflicting overwrite, and DynamoDB acknowledgment is conditional.
-- **Safe to run.** The IAM policy omits cleanup permissions, executions pin immutable Lambda versions, and scanners have isolated timeouts.
+- **Safe to run.** The IAM policy omits cleanup permissions, deployments are gated by a pre-traffic check and canary, and scanners have isolated timeouts.
 
 **Evidence:** An 80% coverage gate, botocore Stubber contract tests, and an opt-in multi-region release gate against direct AWS inventory reads.
 
@@ -26,11 +36,25 @@ flowchart LR
 ## Production architecture
 
 EventBridge -> starter Lambda -> Step Functions Standard -> isolated scanner Lambda tasks
--> S3 attempt artifacts -> finalizer Lambda -> complete JSON/Markdown archive -> SNS summary
--> final manifest and conditional DynamoDB acknowledgment.
+-> S3 attempt artifacts -> finalizer Lambda (complete JSON/Markdown archive and manifest)
+-> attribute (CloudTrail `LookupEvents`, top 50 findings by cost) -> summarize (Bedrock
+Converse, forced tool output, 60 s timeout, retry then catch) -> deliver (SNS email, once
+per run via a DynamoDB lease, `delivery.json`).
 
-The workflow runs seven scanner tasks with concurrency four. Workflow definitions pin
-immutable scanner/finalizer Lambda versions, so in-flight executions retain their code. Each scanner has a
+Attribution runs after Finalize, not before it as first planned: costs, and so the
+"top 50 by cost" cap, only exist once findings are priced. It uses only the free 90-day
+event history (no trail). Older resources are labelled `unavailable (beyond 90-day
+history)`, lookups past the cap `skipped (cap)`; nothing is guessed. Principal ARNs are
+replaced with `principal-N` labels before the prompt and restored in the email.
+
+Observability: X-Ray active tracing on every function and the state machine (one service
+map per run), JSON Lambda logs where every line carries `run_id`, `scanner` and
+`account_id`, state machine logs at `ERROR` without execution data, and EMF metrics whose
+only dimensions are `Service`, `Deployment`, `Scanner` and `Result`, never IDs.
+
+The workflow runs seven scanner tasks with concurrency four. Scanner and Finalizer are
+invoked through their `live` alias so CodeDeploy can shift traffic; an execution that spans
+a deployment may run later tasks on the new version. The other steps pin immutable versions. Each scanner has a
 270-second Lambda timeout and a 300-second workflow timeout. The finalizer has a
 separate 240-second Lambda timeout. Workflow task timeout does not cancel a running
 Lambda; the function timeout is the hard execution boundary. Local threaded scans
@@ -113,7 +137,59 @@ are separate. Unit tests block network access. SDK-contract tests use botocore S
 Staging tests are skipped unless explicitly enabled. The test scripts run the same
 coverage gate; they do not silently install dependencies.
 
-## Build and deploy
+## CI/CD
+
+```mermaid
+flowchart LR
+  PR[Pull request] --> T1[test: pytest 80%, ruff, cfn-lint, pip-audit, sam build]
+  M[Push to main] --> T2[test + upload build] --> S[deploy-staging: OIDC, sam deploy, smoke test]
+  S --> AP{Your approval} --> P[deploy-prod: canary + pre-traffic hook, smoke test]
+```
+
+Nothing touches AWS from a pull request. Staging and prod deploy the same uploaded build.
+GitHub assumes `waste-hunter-gha-deploy` through OIDC (trusted only for the `staging` and
+`prod` environments); CloudFormation runs as `waste-hunter-cfn-exec`. Both come from
+`infra/bootstrap.yaml`, which is deployed by hand once and never by the pipeline:
+
+```bash
+aws cloudformation deploy --stack-name waste-hunter-bootstrap --region ap-south-1 \
+  --template-file infra/bootstrap.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides BudgetEmail=<you@example.com>
+aws cloudformation describe-stacks --stack-name waste-hunter-bootstrap --query 'Stacks[0].Outputs'
+```
+
+Copy the outputs into GitHub repository variables (none are secret): `GHA_DEPLOY_ROLE_ARN`,
+`CFN_EXEC_ROLE_ARN`, `ARTIFACT_BUCKET`, `LLM_EVAL_ROLE_ARN`, and `AWS_REGION=ap-south-1`.
+Create GitHub environments `staging` and `prod`, with yourself as required reviewer on `prod`.
+
+Prod Scanner and Finalizer deploy with `Canary10Percent5Minutes`. Because the schedule is
+weekly, the canary alarm rarely sees traffic, so a CodeDeploy pre-traffic hook invokes the
+new version first (Scanner: a real EIP scan; Finalizer: an all-scanners-failed run that
+exercises S3 and the lease table) and rolls back before traffic moves if the result is
+wrong. Hook runs emit metrics under `<stack>-hook` so they never trip run alarms.
+
+The smoke test (`scripts/smoke_test.py`) invokes the real Starter with a two-scanner subset
+and a fresh idempotency key, waits for `SUCCEEDED`, and checks the manifest. On failure it
+writes the execution's failed history events to the job summary. A prod smoke run sends a
+(small) report email to subscribers.
+
+`.github/workflows/llm-eval.yml` runs weekly against the real model with a role that can
+only call `bedrock:InvokeModel` on one model, and fails on any schema or hallucination check.
+
+### Cost
+
+| Item | Steady state |
+|---|---|
+| Lambda, Step Functions, DynamoDB, S3, SNS | cents (weekly run) |
+| CloudWatch alarms: about 15 in prod, 4 in staging | about $1.90/month |
+| X-Ray, logs (7/30-day retention) | under $0.50/month |
+| Bedrock Claude Haiku 5.5, about 50 calls/month | about $0.03/month |
+| CloudTrail event history | free (no trail is created) |
+
+The bootstrap stack adds a $10/month budget with alerts at 50/80/100% actual and 100%
+forecast. Demo day (`scripts/seed_demo_waste.sh`, same-day teardown) stays under $2.
+
+## Manual build and deploy
 
 Install Docker and AWS SAM CLI. Build native dependencies inside the Lambda Linux image:
 
@@ -126,8 +202,11 @@ sam deploy --guided --template-file .aws-sam/build/template.yaml
 
 The allowlisted builder excludes .env, Git metadata, AWS credentials, tests and coverage.
 Never install dependencies into the source tree or zip the entire checkout.
-The stack defaults to a disabled schedule. Use a distinct staging stack and configure
-`ReportEmail` and `HealthEmail`; confirm the SNS subscriptions. `KmsKeyArn` optionally
+The stack defaults to a disabled schedule. `samconfig.toml` holds the staging and prod
+settings. Subscribe report/health addresses to the stack's topics by hand in the SNS
+console (CloudFormation leaves subscriptions it did not create alone), so no address
+appears in the public repo or Actions logs; `ReportEmail`/`HealthEmail` remain available
+for manual stacks. `KmsKeyArn` optionally
 selects a customer-managed S3 key. `PricingJson`, `RequiredTags` and
 `ExcludedTagsJson` configure verified rates and governance policy. Reports and run state are retained on stack deletion.
 Review retention requirements before deployment; default artifact retention is 365 days.

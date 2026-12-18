@@ -129,6 +129,143 @@
           "MaxAttempts": 1
         }
       ],
+      "Next": "AfterFinalize"
+    },
+    "AfterFinalize": {
+      "Type": "Choice",
+      "Comment": "A failed analysis has nothing to attribute or summarize",
+      "Choices": [
+        {
+          "Variable": "$.status",
+          "StringEquals": "failed",
+          "Next": "Deliver"
+        }
+      ],
+      "Default": "Attribute"
+    },
+    "Attribute": {
+      "Type": "Task",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${AttributeArn}",
+        "Payload.$": "$"
+      },
+      "TimeoutSeconds": 150,
+      "ResultSelector": {
+        "value.$": "$.Payload"
+      },
+      "ResultPath": "$.attribution",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.attribution_error",
+          "Next": "Summarize"
+        }
+      ],
+      "Next": "Summarize"
+    },
+    "Summarize": {
+      "Type": "Task",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SummarizeArn}",
+        "Payload.$": "$"
+      },
+      "TimeoutSeconds": 60,
+      "ResultSelector": {
+        "value.$": "$.Payload"
+      },
+      "ResultPath": "$.summary",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        },
+        {
+          "ErrorEquals": [
+            "ThrottlingException",
+            "ServiceUnavailableException",
+            "ModelNotReadyException",
+            "InternalServerException"
+          ],
+          "IntervalSeconds": 3,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.summary_error",
+          "Next": "TemplateSummary"
+        }
+      ],
+      "Next": "Deliver"
+    },
+    "TemplateSummary": {
+      "Type": "Pass",
+      "Result": {
+        "value": {
+          "source": "fallback"
+        }
+      },
+      "ResultPath": "$.summary",
+      "Next": "Deliver"
+    },
+    "Deliver": {
+      "Type": "Task",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${DeliverArn}",
+        "Payload.$": "$"
+      },
+      "TimeoutSeconds": 90,
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        },
+        {
+          "ErrorEquals": [
+            "RetryableStageError"
+          ],
+          "IntervalSeconds": 10,
+          "BackoffRate": 2,
+          "MaxAttempts": 2
+        }
+      ],
       "Next": "Outcome"
     },
     "Outcome": {

@@ -141,3 +141,46 @@ For rollback, disable the new schedule, restore the previously reviewed executio
 retain diagnostics. The old version has known classification/cost defects; keep warnings and
 operational alarms rather than restoring misleading cleanup recommendations.
 Reports and the run table have Retain policies; avoid destroying evidence during rollback.
+
+## Alarms
+
+| Alarm | Meaning | Action |
+|---|---|---|
+| `SummaryFallbackAlarm` | The AI summary failed (throttle, timeout, bad output, hallucinated ID) and the template email went out | Read `summary_error` in the execution's Summarize/TemplateSummary step; check Bedrock model access in the region; run the LLM eval workflow |
+| `ScannerFunctionErrorsAlarm`, `FinalizerFunctionErrorsAlarm` | Lambda errors; during a canary they roll the deployment back | Check the function logs filtered by `run_id`; a rollback during deploy is expected behaviour |
+| Pre-traffic hook failure (CodeDeploy deployment `Failed`, stack update rolled back) | The new version failed its fixture invocation | Logs of `CodeDeployHook_<stack>-PreTraffic`; fix forward, nothing reached traffic |
+| `ExecutionFailureAlarm` | A Step Functions execution failed | Smoke-test job summary or execution history; manifest in S3 |
+| `DeliveryAlarm` | The email could not be published | `delivery.json` for the run; SNS topic policy and subscriptions |
+| `FailureAlarm`, `PartialAlarm`, `MissingCompletionAlarm` (prod) | Run outcome alarms | See "Partial and failed runs" above |
+
+Staging keeps only the canary/rollback alarms, `ExecutionFailureAlarm` and
+`SummaryFallbackAlarm` (`EnableAlarms=false`).
+
+## Deployments and manual rollback
+
+A merge to `main` deploys staging, runs the smoke test, waits for approval on the `prod`
+environment, then deploys prod with a canary. To roll back by hand:
+
+1. Revert the commit on `main`; the pipeline redeploys the previous code (preferred).
+2. Emergency, without the pipeline: point the alias back.
+   `aws lambda update-alias --function-name waste-hunter-prod-ScannerFunction --name live --function-version <previous>`
+   (same for `FinalizerFunction`). The next pipeline deploy will move it forward again.
+3. A stuck CodeDeploy deployment: `aws deploy stop-deployment --deployment-id <id> --auto-rollback-enabled`.
+
+Rollback drill: push a commit that makes the scanner return an invalid shape; the
+pre-traffic hook should fail and CodeDeploy should roll back with no traffic shifted.
+
+## OIDC trust rotation
+
+The deploy role trusts exactly `repo:<owner>/<repo>:environment:staging` and `:prod`;
+the eval role trusts `:ref:refs/heads/main`. After renaming the repo or environments,
+redeploy `infra/bootstrap.yaml` by hand with the new `GitHubRepo`. To revoke CI access at
+once, delete the deploy role's trust statement (or the role) in IAM; nothing else depends
+on it. GitHub's OIDC thumbprints are no longer used for validation by AWS but stay listed.
+
+## Demo day teardown
+
+`scripts/seed_demo_waste.sh` tags everything `Project=waste-hunter-demo`. The same day, run
+`scripts/teardown_demo_waste.sh` (idempotent; exits 1 if anything tagged remains), then
+check EC2 -> Volumes, Elastic IPs and Snapshots by hand. RDS can take several minutes to
+finish deleting.

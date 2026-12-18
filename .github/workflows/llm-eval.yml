@@ -1,0 +1,28 @@
+name: LLM eval
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  eval:
+    # The eval role trusts only refs/heads/main; dispatches from other branches cannot assume it.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.lock
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.LLM_EVAL_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: python scripts/llm_eval.py
+        env:
+          BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID || 'global.anthropic.claude-haiku-5-5' }}

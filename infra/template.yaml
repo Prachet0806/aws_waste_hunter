@@ -46,7 +46,52 @@ Parameters:
   ExcludedTagsJson:
     Type: String
     Default: '{"waste-hunter:exclude":"true","waste-hunter-backup":"true"}'
+  Environment:
+    Type: String
+    Default: staging
+    AllowedValues:
+    - staging
+    - prod
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues:
+    - 1
+    - 3
+    - 5
+    - 7
+    - 14
+    - 30
+    - 60
+    - 90
+  EnableAlarms:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+    - 'true'
+    - 'false'
+    Description: false keeps only the alarms canary rollback and run failure need
+  BedrockModelId:
+    Type: String
+    Default: global.anthropic.claude-haiku-5-5
+    Description: Inference profile or model id the Summarize step invokes
+  BedrockFoundationModelId:
+    Type: String
+    Default: anthropic.claude-haiku-5-5
+  AttributionMaxLookups:
+    Type: Number
+    Default: 50
+    MinValue: 0
+    MaxValue: 200
 Conditions:
+  IsProd:
+    Fn::Equals:
+    - Ref: Environment
+    - prod
+  AlarmsOn:
+    Fn::Equals:
+    - Ref: EnableAlarms
+    - 'true'
   HasKms:
     Fn::Not:
     - Fn::Equals:
@@ -66,6 +111,49 @@ Conditions:
     Fn::Equals:
     - Ref: ScheduleEnabled
     - 'true'
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+    - x86_64
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        REPORT_BUCKET:
+          Ref: ReportBucket
+        REPORT_PREFIX: reports
+        RUN_TABLE:
+          Ref: RunTable
+        SCAN_REGION:
+          Ref: AWS::Region
+        PRICING_MODE:
+          Ref: PricingMode
+        MIN_METRIC_COVERAGE: '0.9'
+        MIN_OBSERVATION_DAYS: '7'
+        SCAN_TIMEOUT_SECONDS: '240'
+        PRICING_TIMEOUT_SECONDS: '60'
+        S3_SSE:
+          Fn::If:
+          - HasKms
+          - aws:kms
+          - AES256
+        S3_KMS_KEY_ID:
+          Fn::If:
+          - HasKms
+          - Ref: KmsKeyArn
+          - ''
+        DEPLOYMENT_ID:
+          Ref: AWS::StackName
+        ENVIRONMENT:
+          Ref: Environment
+        PRICING_JSON:
+          Ref: PricingJson
+        REQUIRED_TAGS:
+          Ref: RequiredTags
+        EXCLUDED_TAGS_JSON:
+          Ref: ExcludedTagsJson
 Resources:
   ReportBucket:
     Type: AWS::S3::Bucket
@@ -152,6 +240,8 @@ Resources:
           Principal:
             Service: lambda.amazonaws.com
           Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
       - PolicyName: Runtime
         PolicyDocument:
@@ -232,6 +322,8 @@ Resources:
           Principal:
             Service: lambda.amazonaws.com
           Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
       - PolicyName: Runtime
         PolicyDocument:
@@ -286,11 +378,6 @@ Resources:
             Action:
             - pricing:GetProducts
             Resource: '*'
-          - Effect: Allow
-            Action:
-            - sns:Publish
-            Resource:
-              Ref: ReportTopic
   StarterRole:
     Type: AWS::IAM::Role
     Properties:
@@ -301,6 +388,8 @@ Resources:
           Principal:
             Service: lambda.amazonaws.com
           Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
       - PolicyName: Runtime
         PolicyDocument:
@@ -336,57 +425,33 @@ Resources:
         Fn::Sub: ${AWS::StackName}-ScannerFunction
       CodeUri: ../
       Handler: orchestration.scanner_handler.handler
-      Runtime: python3.12
-      Architectures:
-      - x86_64
       MemorySize: 512
       Timeout: 270
       Role:
         Fn::GetAtt:
         - ScannerRole
         - Arn
-      Environment:
-        Variables:
-          REPORT_BUCKET:
-            Ref: ReportBucket
-          REPORT_PREFIX: reports
-          RUN_TABLE:
-            Ref: RunTable
-          SCAN_REGION:
-            Ref: AWS::Region
-          PRICING_MODE:
-            Ref: PricingMode
-          MIN_METRIC_COVERAGE: '0.9'
-          MIN_OBSERVATION_DAYS: '7'
-          SCAN_TIMEOUT_SECONDS: '240'
-          PRICING_TIMEOUT_SECONDS: '60'
-          S3_SSE:
-            Fn::If:
-            - HasKms
-            - aws:kms
-            - AES256
-          S3_KMS_KEY_ID:
-            Fn::If:
-            - HasKms
-            - Ref: KmsKeyArn
-            - ''
-          DEPLOYMENT_ID:
-            Ref: AWS::StackName
-          PRICING_JSON:
-            Ref: PricingJson
-          REQUIRED_TAGS:
-            Ref: RequiredTags
-          EXCLUDED_TAGS_JSON:
-            Ref: ExcludedTagsJson
       ReservedConcurrentExecutions: 8
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
+      DeploymentPreference:
+        Type:
+          Fn::If:
+          - IsProd
+          - Canary10Percent5Minutes
+          - AllAtOnce
+        Alarms:
+        - Ref: ScannerFunctionErrorsAlarm
+        Hooks:
+          PreTraffic:
+            Ref: PreTrafficHookFunction
   ScannerFunctionLog:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName:
         Fn::Sub: /aws/lambda/${AWS::StackName}-ScannerFunction
-      RetentionInDays: 30
+      RetentionInDays:
+        Ref: LogRetentionDays
   FinalizerFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -396,59 +461,33 @@ Resources:
         Fn::Sub: ${AWS::StackName}-FinalizerFunction
       CodeUri: ../
       Handler: orchestration.finalize_run.handler
-      Runtime: python3.12
-      Architectures:
-      - x86_64
       MemorySize: 2048
       Timeout: 240
       Role:
         Fn::GetAtt:
         - FinalizerRole
         - Arn
-      Environment:
-        Variables:
-          REPORT_BUCKET:
-            Ref: ReportBucket
-          REPORT_PREFIX: reports
-          RUN_TABLE:
-            Ref: RunTable
-          SCAN_REGION:
-            Ref: AWS::Region
-          PRICING_MODE:
-            Ref: PricingMode
-          MIN_METRIC_COVERAGE: '0.9'
-          MIN_OBSERVATION_DAYS: '7'
-          SCAN_TIMEOUT_SECONDS: '240'
-          PRICING_TIMEOUT_SECONDS: '60'
-          S3_SSE:
-            Fn::If:
-            - HasKms
-            - aws:kms
-            - AES256
-          S3_KMS_KEY_ID:
-            Fn::If:
-            - HasKms
-            - Ref: KmsKeyArn
-            - ''
-          SNS_TOPIC_ARN:
-            Ref: ReportTopic
-          DEPLOYMENT_ID:
-            Ref: AWS::StackName
-          PRICING_JSON:
-            Ref: PricingJson
-          REQUIRED_TAGS:
-            Ref: RequiredTags
-          EXCLUDED_TAGS_JSON:
-            Ref: ExcludedTagsJson
       ReservedConcurrentExecutions: 2
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
+      DeploymentPreference:
+        Type:
+          Fn::If:
+          - IsProd
+          - Canary10Percent5Minutes
+          - AllAtOnce
+        Alarms:
+        - Ref: FinalizerFunctionErrorsAlarm
+        Hooks:
+          PreTraffic:
+            Ref: PreTrafficHookFunction
   FinalizerFunctionLog:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName:
         Fn::Sub: /aws/lambda/${AWS::StackName}-FinalizerFunction
-      RetentionInDays: 30
+      RetentionInDays:
+        Ref: LogRetentionDays
   StarterFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -458,9 +497,6 @@ Resources:
         Fn::Sub: ${AWS::StackName}-StarterFunction
       CodeUri: ../
       Handler: orchestration.start_run.handler
-      Runtime: python3.12
-      Architectures:
-      - x86_64
       MemorySize: 512
       Timeout: 30
       Role:
@@ -469,41 +505,10 @@ Resources:
         - Arn
       Environment:
         Variables:
-          REPORT_BUCKET:
-            Ref: ReportBucket
-          REPORT_PREFIX: reports
-          RUN_TABLE:
-            Ref: RunTable
-          SCAN_REGION:
-            Ref: AWS::Region
-          PRICING_MODE:
-            Ref: PricingMode
-          MIN_METRIC_COVERAGE: '0.9'
-          MIN_OBSERVATION_DAYS: '7'
-          SCAN_TIMEOUT_SECONDS: '240'
-          PRICING_TIMEOUT_SECONDS: '60'
-          S3_SSE:
-            Fn::If:
-            - HasKms
-            - aws:kms
-            - AES256
-          S3_KMS_KEY_ID:
-            Fn::If:
-            - HasKms
-            - Ref: KmsKeyArn
-            - ''
           STATE_MACHINE_ARN:
             Ref: Workflow
           MAX_FINALIZER_INPUT_BYTES:
             Ref: FinalizerInputBytes
-          DEPLOYMENT_ID:
-            Ref: AWS::StackName
-          PRICING_JSON:
-            Ref: PricingJson
-          REQUIRED_TAGS:
-            Ref: RequiredTags
-          EXCLUDED_TAGS_JSON:
-            Ref: ExcludedTagsJson
       ReservedConcurrentExecutions: 2
       Events:
         Weekly:
@@ -534,7 +539,336 @@ Resources:
     Properties:
       LogGroupName:
         Fn::Sub: /aws/lambda/${AWS::StackName}-StarterFunction
-      RetentionInDays: 30
+      RetentionInDays:
+        Ref: LogRetentionDays
+  AttributeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+      - PolicyName: Runtime
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*${AWS::StackName}-*:log-stream:*
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*
+          - Effect: Allow
+            Action:
+            - s3:ListBucket
+            Resource:
+              Fn::GetAtt:
+              - ReportBucket
+              - Arn
+          - Effect: Allow
+            Action:
+            - s3:PutObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*/attribution.json
+          - Fn::If:
+            - HasKms
+            - Effect: Allow
+              Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+              Resource:
+                Ref: KmsKeyArn
+              Condition:
+                StringEquals:
+                  kms:ViaService:
+                    Fn::Sub: s3.${AWS::Region}.${AWS::URLSuffix}
+            - Ref: AWS::NoValue
+          - Effect: Allow
+            Action:
+            - cloudtrail:LookupEvents
+            Resource: '*'
+  AttributeFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-AttributeFunction
+      CodeUri: ../
+      Handler: orchestration.attribute.handler
+      MemorySize: 512
+      Timeout: 120
+      Role:
+        Fn::GetAtt:
+        - AttributeRole
+        - Arn
+      Environment:
+        Variables:
+          ATTRIBUTION_MAX_LOOKUPS:
+            Ref: AttributionMaxLookups
+      AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+  AttributeFunctionLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${AWS::StackName}-AttributeFunction
+      RetentionInDays:
+        Ref: LogRetentionDays
+  SummarizeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+      - PolicyName: Runtime
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*${AWS::StackName}-*:log-stream:*
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*
+          - Effect: Allow
+            Action:
+            - s3:ListBucket
+            Resource:
+              Fn::GetAtt:
+              - ReportBucket
+              - Arn
+          - Fn::If:
+            - HasKms
+            - Effect: Allow
+              Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+              Resource:
+                Ref: KmsKeyArn
+              Condition:
+                StringEquals:
+                  kms:ViaService:
+                    Fn::Sub: s3.${AWS::Region}.${AWS::URLSuffix}
+            - Ref: AWS::NoValue
+          - Effect: Allow
+            Action:
+            - bedrock:InvokeModel
+            Resource:
+            - Fn::Sub: arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+            - Fn::Sub: arn:${AWS::Partition}:bedrock:*::foundation-model/${BedrockFoundationModelId}
+            - Fn::Sub: arn:${AWS::Partition}:bedrock:::foundation-model/${BedrockFoundationModelId}
+  SummarizeFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-SummarizeFunction
+      CodeUri: ../
+      Handler: orchestration.summarize.handler
+      MemorySize: 1024
+      Timeout: 50
+      Role:
+        Fn::GetAtt:
+        - SummarizeRole
+        - Arn
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID:
+            Ref: BedrockModelId
+      AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+  SummarizeFunctionLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${AWS::StackName}-SummarizeFunction
+      RetentionInDays:
+        Ref: LogRetentionDays
+  DeliverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+      - PolicyName: Runtime
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*${AWS::StackName}-*:log-stream:*
+          - Effect: Allow
+            Action:
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            Resource:
+              Fn::GetAtt:
+              - RunTable
+              - Arn
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*
+          - Effect: Allow
+            Action:
+            - s3:ListBucket
+            Resource:
+              Fn::GetAtt:
+              - ReportBucket
+              - Arn
+          - Effect: Allow
+            Action:
+            - s3:PutObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*/delivery.json
+          - Fn::If:
+            - HasKms
+            - Effect: Allow
+              Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+              Resource:
+                Ref: KmsKeyArn
+              Condition:
+                StringEquals:
+                  kms:ViaService:
+                    Fn::Sub: s3.${AWS::Region}.${AWS::URLSuffix}
+            - Ref: AWS::NoValue
+          - Effect: Allow
+            Action:
+            - sns:Publish
+            Resource:
+              Ref: ReportTopic
+  DeliverFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-DeliverFunction
+      CodeUri: ../
+      Handler: orchestration.deliver.handler
+      MemorySize: 512
+      Timeout: 60
+      Role:
+        Fn::GetAtt:
+        - DeliverRole
+        - Arn
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN:
+            Ref: ReportTopic
+      AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+  DeliverFunctionLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${AWS::StackName}-DeliverFunction
+      RetentionInDays:
+        Ref: LogRetentionDays
+  PreTrafficHookRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+      - PolicyName: Runtime
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*${AWS::StackName}-*:log-stream:*
+          - Effect: Allow
+            Action:
+            - codedeploy:GetDeployment
+            - codedeploy:PutLifecycleEventHookExecutionStatus
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${AWS::StackName}-*
+          - Effect: Allow
+            Action:
+            - lambda:InvokeFunction
+            Resource:
+            - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-ScannerFunction:*
+            - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FinalizerFunction:*
+  PreTrafficHookFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      # The default CodeDeploy role may only invoke hooks named CodeDeployHook_*.
+      FunctionName:
+        Fn::Sub: CodeDeployHook_${AWS::StackName}-PreTraffic
+      CodeUri: ../
+      Handler: orchestration.pre_traffic_hook.handler
+      MemorySize: 512
+      Timeout: 300
+      Role:
+        Fn::GetAtt:
+        - PreTrafficHookRole
+        - Arn
+  PreTrafficHookFunctionLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/CodeDeployHook_${AWS::StackName}-PreTraffic
+      RetentionInDays:
+        Ref: LogRetentionDays
+  WorkflowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/vendedlogs/states/${AWS::StackName}-Workflow
+      RetentionInDays:
+        Ref: LogRetentionDays
   WorkflowRole:
     Type: AWS::IAM::Role
     Properties:
@@ -556,6 +890,28 @@ Resources:
             Resource:
             - Fn::Sub: ${ScannerFunction.Arn}:*
             - Fn::Sub: ${FinalizerFunction.Arn}:*
+            - Fn::Sub: ${AttributeFunction.Arn}:*
+            - Fn::Sub: ${SummarizeFunction.Arn}:*
+            - Fn::Sub: ${DeliverFunction.Arn}:*
+          - Effect: Allow
+            Action:
+            - xray:PutTraceSegments
+            - xray:PutTelemetryRecords
+            - xray:GetSamplingRules
+            - xray:GetSamplingTargets
+            Resource: '*'
+          # Log delivery APIs do not support resource-level permissions.
+          - Effect: Allow
+            Action:
+            - logs:CreateLogDelivery
+            - logs:GetLogDelivery
+            - logs:UpdateLogDelivery
+            - logs:DeleteLogDelivery
+            - logs:ListLogDeliveries
+            - logs:PutResourcePolicy
+            - logs:DescribeResourcePolicies
+            - logs:DescribeLogGroups
+            Resource: '*'
   Workflow:
     Type: AWS::Serverless::StateMachine
     Properties:
@@ -567,15 +923,54 @@ Resources:
         - WorkflowRole
         - Arn
       DefinitionUri: workflow.asl.json
+      Tracing:
+        Enabled: true
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+        - CloudWatchLogsLogGroup:
+            LogGroupArn:
+              Fn::GetAtt:
+              - WorkflowLogGroup
+              - Arn
       DefinitionSubstitutions:
         Partition:
           Ref: AWS::Partition
+        # Aliases, not versions: CodeDeploy shifts traffic by moving the alias.
         ScannerArn:
-          Ref: ScannerFunction.Version
+          Ref: ScannerFunction.Alias
         FinalizerArn:
-          Ref: FinalizerFunction.Version
+          Ref: FinalizerFunction.Alias
+        AttributeArn:
+          Ref: AttributeFunction.Version
+        SummarizeArn:
+          Ref: SummarizeFunction.Version
+        DeliverArn:
+          Ref: DeliverFunction.Version
+  SummaryFallbackAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The AI summary fell back to the deterministic template
+      Namespace: AWSWasteHunter
+      MetricName: SummaryOutcome
+      Dimensions:
+      - Name: Deployment
+        Value:
+          Ref: AWS::StackName
+      - Name: Result
+        Value: fallback
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+      - Ref: HealthTopic
   FailureAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWSWasteHunter
       MetricName: RunsFailed
@@ -595,6 +990,7 @@ Resources:
       - Ref: HealthTopic
   PartialAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWSWasteHunter
       MetricName: RunsPartial
@@ -614,6 +1010,7 @@ Resources:
       - Ref: HealthTopic
   DeliveryAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWSWasteHunter
       MetricName: DeliveryErrors
@@ -706,6 +1103,7 @@ Resources:
       - Ref: HealthTopic
   ScannerFunctionThrottlesAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Throttles
@@ -723,6 +1121,7 @@ Resources:
       - Ref: HealthTopic
   ScannerFunctionDurationAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Duration
@@ -757,6 +1156,7 @@ Resources:
       - Ref: HealthTopic
   FinalizerFunctionThrottlesAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Throttles
@@ -774,6 +1174,7 @@ Resources:
       - Ref: HealthTopic
   FinalizerFunctionDurationAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Duration
@@ -791,6 +1192,7 @@ Resources:
       - Ref: HealthTopic
   StarterFunctionErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Errors
@@ -808,6 +1210,7 @@ Resources:
       - Ref: HealthTopic
   StarterFunctionThrottlesAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Throttles
@@ -825,6 +1228,7 @@ Resources:
       - Ref: HealthTopic
   StarterFunctionDurationAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/Lambda
       MetricName: Duration
@@ -842,6 +1246,7 @@ Resources:
       - Ref: HealthTopic
   ExecutionTimeoutAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: AlarmsOn
     Properties:
       Namespace: AWS/States
       MetricName: ExecutionsTimedOut

@@ -175,8 +175,13 @@ def _deliver_prepared(
     max_prepared_bytes,
     *,
     already_archived=False,
+    notify=True,
 ):
-    """Replay one immutable analysis snapshot through delivery and acknowledgment."""
+    """Replay one immutable analysis snapshot through delivery and acknowledgment.
+
+    notify=False archives only; the workflow's Deliver step sends the notification
+    after the summary exists.
+    """
     result = deepcopy(prepared["result"])
     if result.get("run_id") != run_id or result.get("account_id") != account_id:
         raise ValueError("Prepared report does not belong to this run")
@@ -218,7 +223,7 @@ def _deliver_prepared(
         if not archived:
             result["status"] = "partial" if successes else "failed"
         result["delivery_errors"] = len(delivery_errors)
-        notified = _safe_deliver(
+        notified = notify and _safe_deliver(
             "send_report",
             lambda text: send_report(text, result),
             build_notification(result, archive_uri),
@@ -231,6 +236,8 @@ def _deliver_prepared(
         scan_errors=len(scan_errors),
         delivery={"archive": archived, "notification": notified},
     )
+    if not notify:
+        result["delivery"]["notification_deferred"] = True
     if report is None or successes == 0 or not (archived or notified):
         result["status"] = "failed"
     elif delivery_errors or scan_errors or partial:
@@ -267,7 +274,12 @@ def finalize(
     deadline=float("inf"),
     durable=True,
     prepared=None,
+    *,
+    notify=True,
+    expected=None,
 ):
+    # A run may request a scanner subset (smoke tests); coverage is judged against it.
+    expected = list(expected or EXPECTED_SCANNERS)
     if prepared is not None:
         with activate(ScanContext("finalize", config, account_id, deadline)):
             return _deliver_prepared(
@@ -277,11 +289,12 @@ def finalize(
                 durable,
                 4 * config.max_finalizer_total_bytes,
                 already_archived=True,
+                notify=notify,
             )
     outcomes = {r.get("scanner"): r for r in results}
     discovery_complete = (
-        len(results) == len(EXPECTED_SCANNERS)
-        and set(outcomes) == set(EXPECTED_SCANNERS)
+        len(results) == len(expected)
+        and set(outcomes) == set(expected)
         and all(r.get("discovery_complete") is True for r in results)
     )
     scan_errors = [e for r in results for e in r.get("errors", [])]
@@ -350,12 +363,12 @@ def finalize(
             "inventory_resources": len(inventory),
             "discovery_complete": discovery_complete,
             "discovery_coverage": {
-                "expected_scanners": len(EXPECTED_SCANNERS),
+                "expected_scanners": len(expected),
                 "reported_scanners": len(results),
                 "complete_scanners": sum(
                     r.get("discovery_complete") is True for r in results
                 ),
-                "missing_scanners": sorted(set(EXPECTED_SCANNERS) - set(outcomes)),
+                "missing_scanners": sorted(set(expected) - set(outcomes)),
             },
             "no_metrics": sum(
                 any(
@@ -442,6 +455,7 @@ def finalize(
             run_id,
             durable,
             4 * config.max_finalizer_total_bytes,
+            notify=notify,
         )
 
 

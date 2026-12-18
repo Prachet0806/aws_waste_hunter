@@ -1,0 +1,312 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Deploy-once trust and guardrails for aws_waste_hunter CI/CD. Deployed by hand with
+  admin credentials; the pipeline never manages this stack.
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: Prachet0806/aws_waste_hunter
+    AllowedPattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+  CreateOidcProvider:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Set false if token.actions.githubusercontent.com already exists in this account.
+  BudgetEmail:
+    Type: String
+    AllowedPattern: ^[^@\s]+@[^@\s]+$
+  BudgetLimitUSD:
+    Type: Number
+    Default: 10
+    MinValue: 1
+  BedrockModelId:
+    Type: String
+    Default: global.anthropic.claude-haiku-5-5
+    Description: Inference profile (or model) id the weekly eval invokes.
+  BedrockFoundationModelId:
+    Type: String
+    Default: anthropic.claude-haiku-5-5
+Conditions:
+  CreateOidc: !Equals [!Ref CreateOidcProvider, 'true']
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOidc
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList:
+      - 6938fd4d98bab03faadb97b34396831e3780aea1
+      - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+        - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+        - Id: ExpireSamPackages
+          Status: Enabled
+          ExpirationInDays: 30
+          AbortIncompleteMultipartUpload:
+            DaysAfterInitiation: 1
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Deny
+          Principal: '*'
+          Action: s3:*
+          Resource: [!GetAtt ArtifactBucket.Arn, !Sub '${ArtifactBucket.Arn}/*']
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
+
+  # CloudFormation assumes this role to create stack resources. Everything is scoped to
+  # the two application stacks, so it can never touch this bootstrap stack's own roles.
+  CfnExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: waste-hunter-cfn-exec
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: cloudformation.amazonaws.com
+          Action: sts:AssumeRole
+      Policies:
+      - PolicyName: StackResources
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: Iam
+            Effect: Allow
+            Action:
+            - iam:CreateRole
+            - iam:DeleteRole
+            - iam:GetRole
+            - iam:UpdateRole
+            - iam:UpdateAssumeRolePolicy
+            - iam:TagRole
+            - iam:UntagRole
+            - iam:PutRolePolicy
+            - iam:GetRolePolicy
+            - iam:DeleteRolePolicy
+            - iam:AttachRolePolicy
+            - iam:DetachRolePolicy
+            - iam:ListRolePolicies
+            - iam:ListAttachedRolePolicies
+            Resource:
+            - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/waste-hunter-prod-*
+          - Sid: PassStackRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+            - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/waste-hunter-prod-*
+            Condition:
+              StringEquals:
+                iam:PassedToService:
+                - lambda.amazonaws.com
+                - states.amazonaws.com
+                - codedeploy.amazonaws.com
+                - events.amazonaws.com
+          - Sid: Lambda
+            Effect: Allow
+            Action: lambda:*
+            Resource:
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:CodeDeployHook_waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:CodeDeployHook_waste-hunter-prod-*
+          - Sid: LambdaCodeFromArtifacts
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub ${ArtifactBucket.Arn}/*
+          - Sid: StepFunctions
+            Effect: Allow
+            Action: states:*
+            Resource:
+            - !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:waste-hunter-prod-*
+          - Sid: Data
+            Effect: Allow
+            Action: [s3:*, dynamodb:*, sns:*, sqs:*, events:*]
+            Resource:
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/waste-hunter-prod-*
+          # These services either lack resource-level permissions for the calls CloudFormation
+          # makes (alarms, dashboards, log deliveries) or name resources outside our prefix
+          # (CodeDeploy deployment configs).
+          - Sid: AccountScopedServices
+            Effect: Allow
+            Action:
+            - cloudwatch:PutMetricAlarm
+            - cloudwatch:DeleteAlarms
+            - cloudwatch:DescribeAlarms
+            - cloudwatch:TagResource
+            - cloudwatch:UntagResource
+            - cloudwatch:ListTagsForResource
+            - cloudwatch:PutDashboard
+            - cloudwatch:GetDashboard
+            - cloudwatch:DeleteDashboards
+            - logs:*
+            - codedeploy:*
+            - xray:GetSamplingRules
+            Resource: '*'
+
+  GhaDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: waste-hunter-gha-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+          Action: sts:AssumeRoleWithWebIdentity
+          Condition:
+            StringEquals:
+              token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              # Jobs that use `environment:` present this subject, not refs/heads/main.
+              token.actions.githubusercontent.com:sub:
+              - !Sub repo:${GitHubRepo}:environment:staging
+              - !Sub repo:${GitHubRepo}:environment:prod
+      Policies:
+      - PolicyName: Deploy
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: AppStacks
+            Effect: Allow
+            Action: cloudformation:*
+            Resource:
+            - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/waste-hunter-staging/*
+            - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/waste-hunter-prod/*
+          - Sid: SamTransform
+            Effect: Allow
+            Action: cloudformation:CreateChangeSet
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+          - Sid: TemplateChecks
+            Effect: Allow
+            Action: [cloudformation:ValidateTemplate, cloudformation:GetTemplateSummary]
+            Resource: '*'
+          - Sid: Artifacts
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub ${ArtifactBucket.Arn}/*
+          - Sid: ArtifactList
+            Effect: Allow
+            Action: [s3:ListBucket, s3:GetBucketLocation]
+            Resource: !GetAtt ArtifactBucket.Arn
+          - Sid: PassExecRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt CfnExecRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: cloudformation.amazonaws.com
+          - Sid: SmokeStart
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:waste-hunter-staging-StarterFunction
+            - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:waste-hunter-prod-StarterFunction
+          - Sid: SmokeObserve
+            Effect: Allow
+            Action: [states:DescribeExecution, states:GetExecutionHistory]
+            Resource:
+            - !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:waste-hunter-staging-Workflow:*
+            - !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:waste-hunter-prod-Workflow:*
+          - Sid: SmokeReports
+            Effect: Allow
+            Action: [s3:GetObject, s3:ListBucket]
+            Resource:
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-staging-reportbucket-*
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-prod-reportbucket-*
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-staging-reportbucket-*/*
+            - !Sub arn:${AWS::Partition}:s3:::waste-hunter-prod-reportbucket-*/*
+
+  # Weekly real-model eval: main branch only, Bedrock invoke on one model and nothing else.
+  LlmEvalRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: waste-hunter-llm-eval
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+          Action: sts:AssumeRoleWithWebIdentity
+          Condition:
+            StringEquals:
+              token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+      - PolicyName: InvokeOneModel
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+            - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+            - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/${BedrockFoundationModelId}
+            - !Sub arn:${AWS::Partition}:bedrock:::foundation-model/${BedrockFoundationModelId}
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: waste-hunter-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetLimitUSD
+          Unit: USD
+      NotificationsWithSubscribers:
+      - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
+        Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+      - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
+        Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+      - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+        Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+      - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+        Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+Outputs:
+  ArtifactBucket:
+    Value: !Ref ArtifactBucket
+  CfnExecRoleArn:
+    Value: !GetAtt CfnExecRole.Arn
+  GhaDeployRoleArn:
+    Value: !GetAtt GhaDeployRole.Arn
+  LlmEvalRoleArn:
+    Value: !GetAtt LlmEvalRole.Arn
