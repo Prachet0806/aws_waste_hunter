@@ -7,21 +7,23 @@ import pytest
 from scripts import smoke_test
 
 
-def session(status="SUCCEEDED", manifest_status="ok"):
+def session(execution="SUCCEEDED", recorded=None, **changes):
     clients = {name: Mock() for name in ("cloudformation", "lambda", "stepfunctions", "s3")}
     clients["cloudformation"].describe_stacks.return_value = {"Stacks": [{"Outputs": [
         {"OutputKey": "StarterFunction", "OutputValue": "waste-hunter-staging-StarterFunction"},
         {"OutputKey": "ReportBucket", "OutputValue": "bucket"}]}]}
     clients["lambda"].invoke.return_value = {"Payload": io.BytesIO(json.dumps(
         {"status": "accepted", "execution_arn": "arn:exec"}).encode())}
-    result = {"run_id": "r", "account_id": "1", "region": "ap-south-1", "status": "ok", "delivery": {"notification": True}}
+    result = {"run_id": "r", "account_id": "1", "region": "ap-south-1", "status": "ok",
+              "delivery": {"archive": True, "notification": True}, "discovery_complete": True,
+              "scanner_outcomes": {"scan_unattached_eips": "complete"}, **changes}
     clients["stepfunctions"].describe_execution.side_effect = [
-        {"status": "RUNNING"}, {"status": status, "output": json.dumps(result)}]
+        {"status": "RUNNING"}, {"status": execution, "output": json.dumps(result)}]
     clients["stepfunctions"].get_execution_history.return_value = {"events": [
         {"id": 9, "type": "TaskFailed", "taskFailedEventDetails": {"error": "KeyError", "cause": "x|y"}},
         {"id": 8, "type": "TaskStarted"}]}
     clients["s3"].get_object.return_value = {"Body": io.BytesIO(json.dumps(
-        {"result": {"run_id": "r", "status": manifest_status}}).encode())}
+        {"result": recorded or result}).encode())}
     return Mock(client=lambda name: clients[name]), clients
 
 
@@ -38,16 +40,25 @@ def test_success_uses_starter_with_subset_and_checks_manifest(monkeypatch):
 def test_failure_writes_history_to_job_summary(tmp_path, monkeypatch):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    sess, _ = session(status="FAILED")
+    sess, _ = session(execution="FAILED")
     with pytest.raises(RuntimeError, match="FAILED"):
         smoke_test.run(sess, "s", ["scan_unattached_eips"], 600, sleep=lambda s: None)
     text = summary.read_text()
     assert "| 9 | TaskFailed | KeyError: x\\|y |" in text and "TaskStarted" not in text
 
 
-def test_failed_manifest_fails_the_smoke_test():
-    sess, _ = session(manifest_status="failed")
-    with pytest.raises(RuntimeError, match="Manifest"):
+@pytest.mark.parametrize("changes, message", [
+    ({"status": "partial"}, "status is partial"),
+    ({"delivery": {"archive": True, "notification": False}}, "notification was not sent"),
+    ({"delivery": {"archive": False, "notification": True}}, "not archived"),
+    ({"discovery_complete": False}, "discovery is incomplete"),
+    ({"scanner_outcomes": {"scan_unattached_eips": "partial"}}, "scanner outcomes"),
+    ({"scanner_outcomes": {}}, "scanner outcomes"),
+    ({"recorded": {"run_id": "other"}}, "delivery.json differs"),
+])
+def test_degraded_runs_fail_the_smoke_test(changes, message):
+    sess, _ = session(**changes)
+    with pytest.raises(RuntimeError, match=message):
         smoke_test.run(sess, "s", ["scan_unattached_eips"], 600, sleep=lambda s: None)
 
 

@@ -19,8 +19,10 @@ flowchart LR
 **LLM explains, deterministic core decides.** The model writes the headline, picks up to
 five resources and explains why. It never produces numbers: costs, counts and IDs are
 attached by code from the report, every `resource_id` it returns must exist in the
-findings, money figures in its text are rejected, and destructive advice on an excluded
-resource is rejected. Any failure (throttling, timeout, bad JSON, a hallucinated ID)
+findings, and destructive advice on an excluded resource is rejected. Its prose is checked
+too: money, percentages and shares are rejected, and any other number, creator or stated
+cause must appear in the finding it is about. These are pattern checks, not proof that
+every sentence is true, so read the summary as a pointer into the report. Any failure (throttling, timeout, bad JSON, a hallucinated ID)
 falls back to the deterministic template email and fires `SummaryFallbackAlarm`.
 
 **What's different**
@@ -44,7 +46,9 @@ per run via a DynamoDB lease, `delivery.json`).
 Attribution runs after Finalize, not before it as first planned: costs, and so the
 "top 50 by cost" cap, only exist once findings are priced. It uses only the free 90-day
 event history (no trail). Older resources are labelled `unavailable (beyond 90-day
-history)`, lookups past the cap `skipped (cap)`; nothing is guessed. Principal ARNs are
+history)`, lookups past the cap `skipped (cap)`, and searches cut short `incomplete (page
+limit reached)` or `incomplete (time budget)`. `history_exhausted` in `attribution.json`
+is true only when the whole window was searched; nothing is guessed. Principal ARNs are
 replaced with `principal-N` labels before the prompt and restored in the email.
 
 Observability: X-Ray active tracing on every function and the state machine (one service
@@ -52,9 +56,9 @@ map per run), JSON Lambda logs where every line carries `run_id`, `scanner` and
 `account_id`, state machine logs at `ERROR` without execution data, and EMF metrics whose
 only dimensions are `Service`, `Deployment`, `Scanner` and `Result`, never IDs.
 
-The workflow runs seven scanner tasks with concurrency four. Scanner and Finalizer are
-invoked through their `live` alias so CodeDeploy can shift traffic; an execution that spans
-a deployment may run later tasks on the new version. The other steps pin immutable versions. Each scanner has a
+The workflow runs seven scanner tasks with concurrency four. Every task is
+invoked through its function's `live` alias so CodeDeploy can shift traffic; an execution that spans
+a deployment may run later tasks on the new version. Each scanner has a
 270-second Lambda timeout and a 300-second workflow timeout. The finalizer has a
 separate 240-second Lambda timeout. Workflow task timeout does not cancel a running
 Lambda; the function timeout is the hard execution boundary. Local threaded scans
@@ -147,8 +151,9 @@ flowchart LR
 ```
 
 Nothing touches AWS from a pull request. Staging and prod deploy the same uploaded build.
-GitHub assumes `waste-hunter-gha-deploy` through OIDC (trusted only for the `staging` and
-`prod` environments); CloudFormation runs as `waste-hunter-cfn-exec`. Both come from
+GitHub assumes `waste-hunter-gha-deploy` through OIDC. The trust policy itself requires the
+`staging` or `prod` environment, `refs/heads/main`, and `ci.yml` as the workflow, so a
+workflow edited on another branch cannot assume it. CloudFormation runs as `waste-hunter-cfn-exec`. Both come from
 `infra/bootstrap.yaml`, which is deployed by hand once and never by the pipeline:
 
 ```bash
@@ -160,16 +165,30 @@ aws cloudformation describe-stacks --stack-name waste-hunter-bootstrap --query '
 
 Copy the outputs into GitHub repository variables (none are secret): `GHA_DEPLOY_ROLE_ARN`,
 `CFN_EXEC_ROLE_ARN`, `ARTIFACT_BUCKET`, `LLM_EVAL_ROLE_ARN`, and `AWS_REGION=ap-south-1`.
-Create GitHub environments `staging` and `prod`, with yourself as required reviewer on `prod`.
+
+Required GitHub settings (IAM trusts whatever reaches `main`, so these protect `main`):
+
+1. Settings -> Environments: create `staging` and `prod`. On **both**, set Deployment
+   branches to "Selected branches" with only `main`. On `prod`, add yourself as required reviewer.
+2. Settings -> Rules: a ruleset on `main` that requires a pull request and the `test`
+   check, and blocks force pushes and deletion. This is what protects `ci.yml` itself.
+
+Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) proposes updates.
 
 Prod Scanner and Finalizer deploy with `Canary10Percent5Minutes`. Because the schedule is
 weekly, the canary alarm rarely sees traffic, so a CodeDeploy pre-traffic hook invokes the
 new version first (Scanner: a real EIP scan; Finalizer: an all-scanners-failed run that
 exercises S3 and the lease table) and rolls back before traffic moves if the result is
-wrong. Hook runs emit metrics under `<stack>-hook` so they never trip run alarms.
+wrong. Attribute, Summarize and Deliver go through the same hook, then switch all at once:
+it runs a real CloudTrail lookup, a real model call and a delivery that skips only the
+email. A stack's first deploy has no old version to shift from, so there only the smoke
+test applies. Hook runs emit metrics under `<stack>-hook` so they never trip run alarms.
 
 The smoke test (`scripts/smoke_test.py`) invokes the real Starter with a two-scanner subset
-and a fresh idempotency key, waits for `SUCCEEDED`, and checks the manifest. On failure it
+and a fresh idempotency key and waits for `SUCCEEDED`. It fails on anything short of a clean
+run: status other than `ok`, incomplete discovery or scanner, or a missing archive or
+notification (so an unpriced finding also fails it). It does not roll back by itself; see
+"Failed smoke test" in `runbook.md`. On failure it
 writes the execution's failed history events to the job summary. A prod smoke run sends a
 (small) report email to subscribers.
 
@@ -248,7 +267,7 @@ Version 2 results preserve compatible legacy field names while correcting their 
 
 Scheduled invocation returns `accepted`, run_id and execution_arn, not a final report.
 Manual `lambda_handler.handler` remains synchronous. This is an intentional interface
-change; migrate consumers to workflow output or the final manifest.
+change; migrate consumers to workflow output or `delivery.json`.
 
 Duplicate starter events return the existing execution state: running executions remain
 `accepted`, successful executions return `completed`, and failed/timed-out/aborted
@@ -271,7 +290,12 @@ Artifacts are under `reports/<account>/<region>/<run_id>/`:
   compliance and report text used for delivery retries. Its write limit matches the
   bounded retry read limit.
 - report.md: complete ranked report, never truncated at 500 rows.
-- manifest.json: final delivery/application outcomes known when it was written.
+- manifest.json: snapshot written by Finalize, before the email (`stage: finalized`,
+  `final_record: delivery.json`). Its status and `delivery.notification` are not terminal.
+- attribution.json: who created each finding, and how complete each lookup was.
+- delivery.json: the terminal record (`stage: final`): final status, notification outcome
+  and summary. Use this one for delivery status. The synchronous local path has no Deliver
+  step, so there manifest.json is final.
 
 Finalization reads at most `MAX_FINALIZER_INPUT_BYTES` (16 MiB by default,
 configurable from 1 KiB to 64 MiB) across scanner attempts.
@@ -282,7 +306,7 @@ tag sets and findings can still exceed the byte budget. Qualify actual artifact 
 in staging before increasing either limit.
 
 SNS receives a bounded summary with an exact S3 reference. Reports are generated before
-notification; their own future delivery outcome lives in the final manifest, not the report.
+notification; their own future delivery outcome lives in `delivery.json`, not the report or manifest.
 Standard SNS delivery is at least once. A publish can succeed before acknowledgment is
 persisted; run IDs make duplicates recognizable, not impossible.
 

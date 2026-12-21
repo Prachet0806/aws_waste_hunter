@@ -64,6 +64,8 @@ def test_staging_execution_and_event_idempotency():
     base = key.rsplit("/", 1)[0]
     with s3.get_object(Bucket=bucket, Key=base + "/manifest.json")["Body"] as body:
         manifest = json.load(body)
+    with s3.get_object(Bucket=bucket, Key=base + "/delivery.json")["Body"] as body:
+        assert json.load(body)["result"] == result
     with s3.get_object(Bucket=bucket, Key=base + "/findings.json")["Body"] as body:
         findings = json.load(body)
     assert manifest["result"]["run_id"] == result["run_id"]

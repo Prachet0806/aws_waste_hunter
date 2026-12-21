@@ -159,24 +159,50 @@ Resources:
             - !Sub arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:waste-hunter-prod-*
             - !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/waste-hunter-staging-*
             - !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/waste-hunter-prod-*
-          # These services either lack resource-level permissions for the calls CloudFormation
-          # makes (alarms, dashboards, log deliveries) or name resources outside our prefix
-          # (CodeDeploy deployment configs).
-          - Sid: AccountScopedServices
+          - Sid: AppLogGroups
+            Effect: Allow
+            Action: logs:*
+            Resource:
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/CodeDeployHook_waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/CodeDeployHook_waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/vendedlogs/states/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/vendedlogs/states/waste-hunter-prod-*
+          - Sid: AppAlarmsAndDashboards
             Effect: Allow
             Action:
             - cloudwatch:PutMetricAlarm
             - cloudwatch:DeleteAlarms
-            - cloudwatch:DescribeAlarms
             - cloudwatch:TagResource
             - cloudwatch:UntagResource
             - cloudwatch:ListTagsForResource
             - cloudwatch:PutDashboard
             - cloudwatch:GetDashboard
             - cloudwatch:DeleteDashboards
-            - logs:*
-            - codedeploy:*
-            - xray:GetSamplingRules
+            Resource:
+            - !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/waste-hunter-prod-*
+          - Sid: AppCodeDeploy
+            Effect: Allow
+            Action: codedeploy:*
+            Resource:
+            - !Sub arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:application:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:application:waste-hunter-prod-*
+            - !Sub arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:waste-hunter-staging-*
+            - !Sub arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:waste-hunter-prod-*
+            # AWS-managed traffic-shifting configs (Canary10Percent5Minutes, AllAtOnce).
+            - !Sub arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentconfig:CodeDeployDefault.*
+          # Every wildcard this role has. The describes are account-wide list calls that return
+          # metadata only; StopDeployment (used on rollback) has no resource-level permissions.
+          - Sid: UnavoidableWildcards
+            Effect: Allow
+            Action:
+            - logs:DescribeLogGroups
+            - cloudwatch:DescribeAlarms
+            - codedeploy:StopDeployment
             Resource: '*'
 
   GhaDeployRole:
@@ -198,6 +224,10 @@ Resources:
               token.actions.githubusercontent.com:sub:
               - !Sub repo:${GitHubRepo}:environment:staging
               - !Sub repo:${GitHubRepo}:environment:prod
+              # The environment subject carries no branch, so pin branch and workflow file here
+              # instead of trusting GitHub environment settings alone.
+              token.actions.githubusercontent.com:ref: refs/heads/main
+              token.actions.githubusercontent.com:job_workflow_ref: !Sub ${GitHubRepo}/.github/workflows/ci.yml@refs/heads/main
       Policies:
       - PolicyName: Deploy
         PolicyDocument:
@@ -270,6 +300,7 @@ Resources:
             StringEquals:
               token.actions.githubusercontent.com:aud: sts.amazonaws.com
               token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+              token.actions.githubusercontent.com:job_workflow_ref: !Sub ${GitHubRepo}/.github/workflows/llm-eval.yml@refs/heads/main
       Policies:
       - PolicyName: InvokeOneModel
         PolicyDocument:

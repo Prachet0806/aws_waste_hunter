@@ -84,10 +84,14 @@ def run_generate(payload, findings="small", attribution=None):
 
 
 GOOD = {
-    "headline": "Two idle resources account for most of the waste.",
+    "headline": "Three idle resources need a decision.",
     "top_actions": [{"resource_id": "vol-0a1b2c3d4e5f60001", "rationale": "Unattached for 45 days; created by principal-1."}],
     "risks": ["Snapshot the volume before deleting it."],
 }
+
+
+def act(rationale):
+    return {**GOOD, "top_actions": [{"resource_id": "vol-0a1b2c3d4e5f60001", "rationale": rationale}]}
 
 
 def test_valid_response_is_accepted_and_numbers_come_from_the_report():
@@ -99,6 +103,16 @@ def test_valid_response_is_accepted_and_numbers_come_from_the_report():
     # Pseudonym in, real principal back out.
     assert "user/alice" in action["rationale"] and "principal-1" not in action["rationale"]
     assert usage["input_tokens"] == 120
+
+
+def test_creator_claim_without_attribution_is_rejected():
+    with pytest.raises(summarize.SummaryValidationError, match="ungrounded principal"):
+        run_generate(GOOD)
+
+
+def test_grounded_numbers_and_ids_in_prose_are_accepted():
+    summary, _ = run_generate(act("vol-0a1b2c3d4e5f60001 is a 100 GiB gp3 volume, unattached for 45 days."))
+    assert len(summary["top_actions"]) == 1
 
 
 def test_prompt_never_contains_real_principals_or_tag_values():
@@ -118,11 +132,24 @@ def test_prompt_never_contains_real_principals_or_tag_values():
         ({"headline": "x"}, "top_actions"),
         ({**GOOD, "top_actions": "not a list"}, "top_actions"),
         ({**GOOD, "top_actions": [GOOD["top_actions"][0]] * 2}, "duplicate"),
+        ({**GOOD, "note": "extra"}, "only the schema"),
+        ({**GOOD, "top_actions": [{**GOOD["top_actions"][0], "cost": 5}]}, "only the schema"),
+        ({**GOOD, "headline": "This volume is 35% of monthly waste."}, "proportion"),
+        ({**GOOD, "headline": "Volumes are half of the bill."}, "proportion"),
+        ({**GOOD, "risks": ["Affects 400 users."]}, "ungrounded number"),
+        ({**GOOD, "headline": "Eight resources are idle."}, "ungrounded number"),
+        (act("Idle for 200 days."), "ungrounded number"),  # 200 is another finding's age
+        (act("Created by principal-2."), "ungrounded principal"),
+        (act("Created by Bob."), "ungrounded creator"),
+        (act("Bob created this volume."), "ungrounded creator"),
+        (act("Ask bob@example.com."), "ungrounded principal"),
+        (act("Idle because its instance was terminated."), "ungrounded cause"),
     ],
 )
 def test_invalid_output_raises_validation_error(payload, message):
+    key = rows("small")[0]["resource_key"]
     with pytest.raises(summarize.SummaryValidationError, match=message):
-        run_generate(payload)
+        run_generate(payload, attribution={key: {"created_by": "arn:aws:iam::1:user/a"}})
 
 
 def test_destructive_action_on_excluded_resource_is_rejected():
@@ -161,9 +188,9 @@ def test_handler_emits_token_metrics(monkeypatch, capsys):
     monkeypatch.setenv("BEDROCK_MODEL_ID", "global.anthropic.claude-haiku-5-5")
     client = boto3.client("bedrock-runtime", region_name="ap-south-1")
     s3 = FakeS3({BASE + "/findings.json": {"findings": rows("small")}})
-    monkeypatch.setattr(summarize, "get_client", lambda service: s3 if service == "s3" else client)
+    monkeypatch.setattr(summarize, "get_client", lambda service, config=None: s3 if service == "s3" else client)
     with Stubber(client) as stub:
-        stub.add_response("converse", tool_response(GOOD))
+        stub.add_response("converse", tool_response(act("Unattached for 45 days.")))
         out = summarize.handler({**RESULT, "resources": 3}, None)
     assert out["source"] == "llm"
     emf = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
@@ -223,7 +250,28 @@ def test_throttling_retries_then_gives_up_honestly():
     ok = lookup_one({"id": "v", "type": "EBS"}, ["throttle", {"Events": [event("CreateVolume", "v")]}])
     assert ok["attribution"] == "found"
     gave_up = lookup_one({"id": "v", "type": "EBS"}, ["throttle", "throttle", "throttle"])
-    assert gave_up["attribution"] == "unavailable (throttled)"
+    assert gave_up == {"attribution": "unavailable (throttled or service error)", "history_exhausted": False}
+
+
+def test_page_limit_is_not_reported_as_not_found():
+    out = lookup_one({"id": "v", "type": "EBS", "age_days": 200}, [{"Events": [], "NextToken": "t"}] * attribute.MAX_PAGES)
+    assert out == {"attribution": "incomplete (page limit reached)", "history_exhausted": False}
+    done = lookup_one({"id": "v", "type": "EBS"}, [{"Events": []}])
+    assert done == {"attribution": "not found in 90-day history", "history_exhausted": True}
+
+
+@pytest.mark.parametrize("throttled", [False, True])
+def test_deadline_stops_a_lookup_between_requests(throttled):
+    now = [0.0]
+    pacer = attribute._Pacer(sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0], deadline=0.9)
+    client = Mock()
+    client.lookup_events.return_value = {"Events": [], "NextToken": "t"}
+    if throttled:
+        client.lookup_events.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "LookupEvents")
+    entries = attribute.attribute(rows("small"), client, cap=50, pacer=pacer, now=NOW)
+    assert {e["attribution"] for e in entries} == {"incomplete (time budget)"}
+    assert now[0] < 0.9 and client.lookup_events.call_count <= 2
+    assert attribute._output("k", entries)["status"] == "partial"
 
 
 def test_old_resources_are_labelled_beyond_history_not_guessed():
@@ -234,13 +282,14 @@ def test_old_resources_are_labelled_beyond_history_not_guessed():
 
 
 def test_cap_and_pacing():
-    sleeps, clock = [], iter([0.0, 0.1, 0.2, 0.3])
-    pacer = attribute._Pacer(sleep=sleeps.append, clock=lambda: next(clock))
+    sleeps, now = [], [0.0]
+    pacer = attribute._Pacer(sleep=sleeps.append, clock=lambda: now[0])
     client = Mock()
     client.lookup_events.return_value = {"Events": []}
     entries = attribute.attribute(rows("small"), client, cap=1, pacer=pacer, now=NOW)
     assert [e["attribution"] for e in entries][1:] == ["skipped (cap)", "skipped (cap)"]
     assert client.lookup_events.call_count == 1 and sleeps == []
+    now[0] = 0.1
     pacer.wait()
     assert sleeps and sleeps[0] == pytest.approx(0.4)
 
@@ -249,7 +298,7 @@ def test_attribute_handler_writes_once_and_reuses(monkeypatch):
     s3 = FakeS3({BASE + "/findings.json": {"findings": rows("small")}})
     trail = Mock()
     trail.lookup_events.return_value = {"Events": []}
-    monkeypatch.setattr(attribute, "get_client", lambda service: s3 if service == "s3" else trail)
+    monkeypatch.setattr(attribute, "get_client", lambda service, config=None: s3 if service == "s3" else trail)
     written = {}
     monkeypatch.setattr(attribute, "archive_json", lambda value, key: written.setdefault(key, value))
     monkeypatch.setattr(attribute.time, "sleep", lambda s: None)
@@ -325,11 +374,14 @@ def test_attribution_is_listed_in_email(monkeypatch):
     assert "snap-1 (SNAPSHOT, unpriced, age unknown): skipped (cap)" in sent[0]
 
 
-def test_permanent_sns_failure_marks_partial_and_counts_delivery_error(monkeypatch):
+def test_permanent_sns_failure_marks_partial_and_counts_delivery_error(monkeypatch, capsys):
     def fail(text, result):
         raise ValueError("SNS_TOPIC_ARN is not set")
     result, _, written, _ = deliver_with(monkeypatch, dict(FINAL), send=fail)
     assert result["status"] == "partial" and result["delivery_errors"] == 1
+    emf = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
+    run = next(m for m in emf if "RunsPartial" in m)
+    assert (run["RunsCompleted"], run["RunsPartial"], run["DeliveryErrors"]) == (0, 1, 1)
     assert written[BASE + "/delivery.json"]["delivery_errors"][0]["stage"] == "send_report"
 
 
@@ -374,6 +426,30 @@ def test_hook_fixtures(static_pricing):
         pre_traffic_hook.fixture("x-StarterFunction", "d-1", "1")
 
 
+def test_hook_covers_every_workflow_function_and_deliver_sends_no_email(monkeypatch):
+    import yaml
+
+    resources = yaml.safe_load(Path("infra/template.yaml").read_text(encoding="utf-8"))["Resources"]
+    subs = resources["Workflow"]["Properties"]["DefinitionSubstitutions"]
+    for ref in (v["Ref"] for k, v in subs.items() if k != "Partition"):
+        name, kind = ref.split(".")
+        assert kind == "Alias"
+        assert resources[name]["Properties"]["DeploymentPreference"]["Hooks"]["PreTraffic"] == {"Ref": "PreTrafficHookFunction"}
+        pre_traffic_hook.fixture(f"s-{name}", "d-1", "123456789012")
+    ev = pre_traffic_hook.fixture("s-DeliverFunction", "d-1", "123456789012")
+    out, sent, _, _ = deliver_with(monkeypatch, ev)
+    assert sent == [] and pre_traffic_hook.check("s-DeliverFunction", ev, payload(out)) == out
+
+
+def test_hook_checks_attribute_and_tolerates_only_model_noise():
+    pre_traffic_hook.check("s-AttributeFunction", {}, payload({"entries": 1, "key": "r/attribution.json"}))
+    pre_traffic_hook.check("s-SummarizeFunction", {}, payload({"source": "llm", "headline": "h"}))
+    pre_traffic_hook.check("s-SummarizeFunction", {}, payload({"errorType": "SummaryValidationError"}, "Unhandled"))
+    for name, error in (("Summarize", "AccessDeniedException"), ("Attribute", "ThrottlingException")):
+        with pytest.raises(pre_traffic_hook.HookCheckFailed, match=error):
+            pre_traffic_hook.check(f"s-{name}Function", {}, payload({"errorType": error}, "Unhandled"))
+
+
 def payload(obj, error=None):
     response = {"Payload": io.BytesIO(json.dumps(obj).encode())}
     if error:
@@ -410,7 +486,7 @@ def test_hook_always_reports_status(monkeypatch, static_pricing, invoke_result, 
     codedeploy, lamb = Mock(), Mock()
     codedeploy.get_deployment.return_value = {"deploymentInfo": {"revision": {"appSpecContent": {"content": JSON_SPEC}}}}
     lamb.invoke.return_value = payload(invoke_result, None if status == "Succeeded" else "Unhandled")
-    monkeypatch.setattr(pre_traffic_hook, "get_client", lambda s: codedeploy if s == "codedeploy" else lamb)
+    monkeypatch.setattr(pre_traffic_hook, "get_client", lambda s, config=None: codedeploy if s == "codedeploy" else lamb)
     ctx = SimpleNamespace(invoked_function_arn="arn:aws:lambda:ap-south-1:123456789012:function:hook")
     out = pre_traffic_hook.handler({"DeploymentId": "d-1", "LifecycleEventHookExecutionId": "h-1"}, ctx)
     assert out["status"] == status

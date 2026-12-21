@@ -607,7 +607,7 @@ Resources:
         Fn::Sub: ${AWS::StackName}-AttributeFunction
       CodeUri: ../
       Handler: orchestration.attribute.handler
-      MemorySize: 512
+      MemorySize: 1024
       Timeout: 120
       Role:
         Fn::GetAtt:
@@ -619,6 +619,12 @@ Resources:
             Ref: AttributionMaxLookups
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
+      # Weekly traffic makes a canary window meaningless here; the hook is the gate.
+      DeploymentPreference:
+        Type: AllAtOnce
+        Hooks:
+          PreTraffic:
+            Ref: PreTrafficHookFunction
   AttributeFunctionLog:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -702,6 +708,12 @@ Resources:
             Ref: BedrockModelId
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
+      # Weekly traffic makes a canary window meaningless here; the hook is the gate.
+      DeploymentPreference:
+        Type: AllAtOnce
+        Hooks:
+          PreTraffic:
+            Ref: PreTrafficHookFunction
   SummarizeFunctionLog:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -797,6 +809,12 @@ Resources:
             Ref: ReportTopic
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
+      # Weekly traffic makes a canary window meaningless here; the hook is the gate.
+      DeploymentPreference:
+        Type: AllAtOnce
+        Hooks:
+          PreTraffic:
+            Ref: PreTrafficHookFunction
   DeliverFunctionLog:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -830,15 +848,40 @@ Resources:
           - Effect: Allow
             Action:
             - codedeploy:GetDeployment
-            - codedeploy:PutLifecycleEventHookExecutionStatus
             Resource:
               Fn::Sub: arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${AWS::StackName}-*
+          # No resource-level permissions for this action.
+          - Effect: Allow
+            Action:
+            - codedeploy:PutLifecycleEventHookExecutionStatus
+            Resource: '*'
           - Effect: Allow
             Action:
             - lambda:InvokeFunction
             Resource:
             - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-ScannerFunction:*
             - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FinalizerFunction:*
+            - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-AttributeFunction:*
+            - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SummarizeFunction:*
+            - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-DeliverFunction:*
+          - Effect: Allow
+            Action:
+            - s3:PutObject
+            Resource:
+              Fn::Sub: ${ReportBucket.Arn}/reports/*/hook-*/findings.json
+          - Fn::If:
+            - HasKms
+            - Effect: Allow
+              Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+              Resource:
+                Ref: KmsKeyArn
+              Condition:
+                StringEquals:
+                  kms:ViaService:
+                    Fn::Sub: s3.${AWS::Region}.${AWS::URLSuffix}
+            - Ref: AWS::NoValue
   PreTrafficHookFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -943,11 +986,11 @@ Resources:
         FinalizerArn:
           Ref: FinalizerFunction.Alias
         AttributeArn:
-          Ref: AttributeFunction.Version
+          Ref: AttributeFunction.Alias
         SummarizeArn:
-          Ref: SummarizeFunction.Version
+          Ref: SummarizeFunction.Alias
         DeliverArn:
-          Ref: DeliverFunction.Version
+          Ref: DeliverFunction.Alias
   SummaryFallbackAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

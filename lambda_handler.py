@@ -246,6 +246,9 @@ def _deliver_prepared(
         try:
             archive_json(
                 {
+                    # Without notify this is a snapshot; Deliver writes the terminal record.
+                    "stage": "final" if notify else "finalized",
+                    "final_record": "manifest.json" if notify else "delivery.json",
                     "result": result,
                     "scan_errors": scan_errors,
                     "delivery_errors": delivery_errors,
@@ -259,10 +262,12 @@ def _deliver_prepared(
             if is_transient_stage_error(exc):
                 raise
             result.update(status="failed", manifest_error=str(exc)[:1000])
-    from utils.logging_config import emit_metrics
+    if notify:
+        # In the workflow, Deliver owns the terminal status and emits these instead.
+        from utils.logging_config import emit_metrics
 
-    emit_metrics(result)
-    logger.info("Run completed", extra={"result": result})
+        emit_metrics(result)
+    logger.info("Run completed" if notify else "Run finalized", extra={"result": result})
     return result
 
 

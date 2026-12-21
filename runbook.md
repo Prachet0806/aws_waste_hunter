@@ -2,14 +2,14 @@
 
 ## Run health
 
-Use Step Functions execution status, the scoped S3 manifest, EMF application metrics
+Use Step Functions execution status, the run's `delivery.json` (the terminal record), EMF application metrics
 and Lambda errors. Function LastModified is deployment time, never last invocation.
 The starter returns accepted/execution_arn. A successful invocation alone does not
 establish a complete scan or delivered notification.
 
 ```bash
 aws stepfunctions describe-execution --execution-arn <execution-arn>
-aws s3 cp s3://<bucket>/reports/<account>/<region>/<run-id>/manifest.json -
+aws s3 cp s3://<bucket>/reports/<account>/<region>/<run-id>/delivery.json -
 aws logs tail /aws/lambda/<stack>-FinalizerFunction --since 1d
 ```
 
@@ -57,8 +57,10 @@ The synchronous local path cannot forcibly cancel blocked Python threads.
 ## Delivery failures and retries
 
 Normal notification follows full JSON/Markdown archival. If archival fails, notification
-explicitly states that no full archive exists. The final manifest records publication-time
-outcomes. If manifest archival itself fails, the run fails and telemetry/history are authoritative.
+explicitly states that no full archive exists. `manifest.json` is a snapshot from
+before the email; `delivery.json` records the publication outcome. RunsCompleted, RunsPartial and
+RunsFailed are emitted once, after Deliver, so they match `delivery.json`; if Deliver itself
+crashes, `ExecutionFailureAlarm` fires instead. If manifest archival itself fails, the run fails and telemetry/history are authoritative.
 A notification acknowledgment proves SNS publication, not subscriber receipt.
 
 DynamoDB leases prevent overlapping stage ownership. Completed stages return cached results;
@@ -170,10 +172,39 @@ environment, then deploys prod with a canary. To roll back by hand:
 Rollback drill: push a commit that makes the scanner return an invalid shape; the
 pre-traffic hook should fail and CodeDeploy should roll back with no traffic shifted.
 
+### Failed smoke test
+
+The stack update has already completed, so the new version is live. Nothing rolls back by
+itself. A staging failure blocks prod; fix forward. For prod:
+
+1. Read the job summary and the run's `delivery.json`. A degraded run caused by the account
+   (an unpriced finding, a throttled API) is not a bad release: re-run the job.
+2. Bad release: re-run the last good run's deploy-prod job. It redeploys that run's build
+   through the same approval, hook, canary and smoke test. Builds are kept 30 days.
+
+```bash
+gh run list --workflow ci.yml --branch main --status success
+gh run view <run-id> --json jobs --jq '.jobs[] | select(.name=="deploy-prod") | .databaseId'
+gh run rerun --job <job-id>
+```
+
+3. Revert the commit on `main`, or the next merge ships the bad version again.
+4. Until then, stop the weekly run if it is due: disable the Starter's EventBridge rule.
+
+Reports and the run table are retained throughout.
+
+## AI summary fallback drill
+
+The pre-traffic hook rejects a model the function cannot call, so deploying a bad model ID
+no longer reaches the workflow. Block the model at runtime instead: attach an inline policy
+denying `bedrock:InvokeModel` to staging's Summarize role, start a run that has findings,
+confirm the template email and `SummaryFallbackAlarm`, then delete the policy.
+
 ## OIDC trust rotation
 
-The deploy role trusts exactly `repo:<owner>/<repo>:environment:staging` and `:prod`;
-the eval role trusts `:ref:refs/heads/main`. After renaming the repo or environments,
+The deploy role trusts only the `staging`/`prod` environments of this repo, on
+`refs/heads/main`, from `.github/workflows/ci.yml`; the eval role trusts `main` and
+`llm-eval.yml`. After renaming the repo, environments, branch or those files,
 redeploy `infra/bootstrap.yaml` by hand with the new `GitHubRepo`. To revoke CI access at
 once, delete the deploy role's trust statement (or the role) in IAM; nothing else depends
 on it. GitHub's OIDC thumbprints are no longer used for validation by AWS but stay listed.

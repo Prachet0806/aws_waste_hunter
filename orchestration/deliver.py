@@ -5,7 +5,7 @@ from delivery.sns_sender import send_report
 from orchestration.run_artifacts import load_attribution, run_base
 from reporting.report_builder import build_notification
 from utils.aws_factory import get_client
-from utils.logging_config import bind_log_context, emit, setup_logging
+from utils.logging_config import bind_log_context, emit, emit_metrics, setup_logging
 from utils.run_store import RunStore, is_transient_stage_error, release_on_failure
 
 logger = setup_logging(__name__)
@@ -71,8 +71,11 @@ def handler(event, context):
             errors.append({"stage": "load_attribution", "type": type(exc).__name__, "error": str(exc)[:1000]})
         notified = False
         try:
-            send_report(render(result, summary, attribution), result)
-            notified = True
+            text = render(result, summary, attribution)
+            # Pre-traffic hook runs exercise everything except the email itself.
+            if not run_id.startswith("hook-"):
+                send_report(text, result)
+                notified = True
         except Exception as exc:
             if is_transient_stage_error(exc):
                 raise
@@ -90,13 +93,13 @@ def handler(event, context):
                 "partial" if result.get("status") == "ok" else result.get("status")
             )
         archive_json(
-            {"result": result, "delivery_errors": errors, "summary": summary},
+            {"stage": "final", "result": result, "delivery_errors": errors, "summary": summary},
             run_base(result) + "/delivery.json",
         )
-        # Same dimensions as the Finalizer's run metrics, so DeliveryAlarm sees it.
-        emit({"DeliveryErrors": (int(not notified), "Count")}, {"Service": "waste-hunter"}, run_id=run_id)
+        store.finish(run_id, "deliver", token, result)
+        # The only place workflow runs report an outcome: status is terminal from here on.
+        emit_metrics(result)
         if summary["source"] in {"llm", "fallback"}:
             emit({"SummaryOutcome": (1, "Count")}, {"Result": summary["source"]}, run_id=run_id)
-        store.finish(run_id, "deliver", token, result)
         logger.info("Delivery complete", extra={"result": result})
         return result

@@ -43,6 +43,20 @@ def summarize_failure(states, execution_arn, out=None):
     return report
 
 
+def degraded(result, scanners):
+    """Everything short of a fully clean run; "partial" must not pass a deployment gate."""
+    delivery = result.get("delivery") or {}
+    checks = {
+        f"status is {result.get('status')}": result.get("status") == "ok",
+        "report was not archived": delivery.get("archive") is True,
+        "notification was not sent": delivery.get("notification") is True,
+        "discovery is incomplete": result.get("discovery_complete") is True,
+        f"scanner outcomes are {result.get('scanner_outcomes')}": result.get("scanner_outcomes")
+        == dict.fromkeys(scanners, "complete"),
+    }
+    return [problem for problem, ok in checks.items() if not ok]
+
+
 def run(session, stack, scanners, timeout, sleep=time.sleep, clock=time.monotonic):
     stack_outputs = outputs(session.client("cloudformation"), stack)
     key = "smoke-{}-{}-{}".format(
@@ -70,11 +84,15 @@ def run(session, stack, scanners, timeout, sleep=time.sleep, clock=time.monotoni
     bucket = stack_outputs["ReportBucket"]
     base = f"reports/{result['account_id']}/{result['region']}/{result['run_id']}"
     s3 = session.client("s3")
-    with s3.get_object(Bucket=bucket, Key=base + "/manifest.json")["Body"] as body:
-        manifest = json.load(body)
     s3.head_object(Bucket=bucket, Key=base + "/report.md")
-    if manifest["result"]["run_id"] != result["run_id"] or manifest["result"]["status"] == "failed":
-        raise RuntimeError(f"Manifest status is {manifest['result']['status']}")
+    # delivery.json, not manifest.json: the manifest is written before the email is sent.
+    with s3.get_object(Bucket=bucket, Key=base + "/delivery.json")["Body"] as body:
+        recorded = json.load(body)["result"]
+    failures = degraded(result, scanners)
+    if recorded != result:
+        failures.append("delivery.json differs from the execution output")
+    if failures:
+        raise RuntimeError(f"Run {result['run_id']} is degraded: " + "; ".join(failures))
     print(f"Smoke test passed: run {result['run_id']} status {result['status']}, "
           f"summary {result.get('summary_source')}, notification {result['delivery'].get('notification')}")
     return result

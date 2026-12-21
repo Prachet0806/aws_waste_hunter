@@ -29,8 +29,8 @@ def resolve_region(explicit=None):
     return None
 
 
-def get_client(service, region=None):
-    """Create a boto3 client for service with shared retry/timeout config."""
+def get_client(service, region=None, config=None):
+    """Create a boto3 client; config overrides the shared retry/timeout settings."""
     from utils.scan_context import CURRENT
 
     context = CURRENT.get()
@@ -43,7 +43,7 @@ def get_client(service, region=None):
     if context and key in context.clients:
         return context.clients[key]
     client = boto3.session.Session().client(
-        service, region_name=resolved, config=BOTO3_CONFIG
+        service, region_name=resolved, config=config or BOTO3_CONFIG
     )
     if context:
         from scanner.inventory import TrackedClient
