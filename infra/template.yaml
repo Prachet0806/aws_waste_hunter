@@ -71,6 +71,15 @@ Parameters:
     - 'true'
     - 'false'
     Description: false keeps only the alarms canary rollback and run failure need
+  ReserveConcurrency:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+    - 'true'
+    - 'false'
+    Description: >-
+      Reserves 12 concurrent executions. Set false where the account limit is too low;
+      AWS keeps part of it unreserved, and new accounts can be limited to 10.
   BedrockModelId:
     Type: String
     Default: global.anthropic.claude-haiku-5-5
@@ -107,6 +116,10 @@ Conditions:
     - Fn::Equals:
       - Ref: HealthEmail
       - ''
+  ReserveOn:
+    Fn::Equals:
+    - Ref: ReserveConcurrency
+    - 'true'
   ScheduleOn:
     Fn::Equals:
     - Ref: ScheduleEnabled
@@ -431,7 +444,11 @@ Resources:
         Fn::GetAtt:
         - ScannerRole
         - Arn
-      ReservedConcurrentExecutions: 8
+      ReservedConcurrentExecutions:
+        Fn::If:
+        - ReserveOn
+        - 8
+        - Ref: AWS::NoValue
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
       DeploymentPreference:
@@ -467,7 +484,11 @@ Resources:
         Fn::GetAtt:
         - FinalizerRole
         - Arn
-      ReservedConcurrentExecutions: 2
+      ReservedConcurrentExecutions:
+        Fn::If:
+        - ReserveOn
+        - 2
+        - Ref: AWS::NoValue
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
       DeploymentPreference:
@@ -509,7 +530,11 @@ Resources:
             Ref: Workflow
           MAX_FINALIZER_INPUT_BYTES:
             Ref: FinalizerInputBytes
-      ReservedConcurrentExecutions: 2
+      ReservedConcurrentExecutions:
+        Fn::If:
+        - ReserveOn
+        - 2
+        - Ref: AWS::NoValue
       Events:
         Weekly:
           Type: Schedule
