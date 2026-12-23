@@ -13,6 +13,7 @@ from botocore.config import Config as ClientConfig
 
 from delivery.s3_archiver import archive_json
 from orchestration.run_artifacts import run_base
+from reporting.action_plan import prioritize
 from scanner.registry import SCANNER_NAMES
 from utils.aws_factory import get_client
 from utils.config import Config
@@ -126,7 +127,7 @@ def handler(event, context):
         account_id = context.invoked_function_arn.split(":")[4]
         payload = fixture(name, deployment_id, account_id)
         if name.endswith(("-AttributeFunction", "-SummarizeFunction")):
-            archive_json({"findings": [FINDING]}, run_base(payload) + "/findings.json")
+            archive_json({"findings": prioritize([FINDING])}, run_base(payload) + "/findings.json")
         response = get_client("lambda", config=INVOKE_CONFIG).invoke(
             FunctionName=name, Qualifier=version, Payload=json.dumps(payload).encode()
         )

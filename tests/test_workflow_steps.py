@@ -14,6 +14,7 @@ from botocore.stub import Stubber
 
 from orchestration import attribute, deliver, pre_traffic_hook, run_artifacts, summarize
 from orchestration.start_run import requested_scanners
+from reporting.action_plan import prioritize
 from utils.logging_config import LOG_CONTEXT, JsonFormatter, bind_log_context
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -22,7 +23,7 @@ BASE = "reports/123456789012/ap-south-1/run1"
 
 
 def rows(name):
-    return json.loads((FIXTURES / f"findings_{name}.json").read_text())["findings"]
+    return prioritize(json.loads((FIXTURES / f"findings_{name}.json").read_text())["findings"])
 
 
 class FakeS3:
@@ -52,10 +53,13 @@ def test_run_base_rejects_path_injection():
         run_artifacts.run_base({**RESULT, "run_id": "../other"})
 
 
-def test_ranked_findings_orders_by_cost_with_unpriced_last():
-    s3 = FakeS3({BASE + "/findings.json": {"findings": rows("small")}})
-    ranked = run_artifacts.ranked_findings(s3, RESULT)
-    assert [r["monthly_cost"] for r in ranked] == [8.0, 3.6, None]
+def test_ranked_findings_follow_priority_and_fall_back_to_cost():
+    small = rows("small")
+    old = [{k: v for k, v in r.items() if k != "priority"} for r in small]
+    for stored, expected in ((small, small), (old, sorted(old, key=lambda r: -(r["monthly_cost"] or 0)))):
+        s3 = FakeS3({BASE + "/findings.json": {"findings": stored[::-1]}})
+        ranked = run_artifacts.ranked_findings(s3, RESULT)
+        assert [r["id"] for r in ranked] == [r["id"] for r in expected]
 
 
 def test_attribution_key_must_belong_to_the_run():
@@ -85,20 +89,25 @@ def run_generate(payload, findings="small", attribution=None):
 
 GOOD = {
     "headline": "Three idle resources need a decision.",
-    "top_actions": [{"resource_id": "vol-0a1b2c3d4e5f60001", "rationale": "Unattached for 45 days; created by principal-1."}],
+    "top_actions": [
+        {"resource_id": "vol-0a1b2c3d4e5f60001", "rationale": "Unattached for 45 days; created by principal-1."},
+        {"resource_id": "eipalloc-0a1b2c3d4e5f6", "rationale": "Low monthly cost and cannot be undone."},
+        {"resource_id": "snap-0a1b2c3d4e5f60002", "rationale": "Cost unknown."},
+    ],
     "risks": ["Snapshot the volume before deleting it."],
 }
 
 
 def act(rationale):
-    return {**GOOD, "top_actions": [{"resource_id": "vol-0a1b2c3d4e5f60001", "rationale": rationale}]}
+    return {**GOOD, "top_actions": [{**GOOD["top_actions"][0], "rationale": rationale}, *GOOD["top_actions"][1:]]}
 
 
 def test_valid_response_is_accepted_and_numbers_come_from_the_report():
     rows_small = rows("small")
-    attribution = {rows_small[0]["resource_key"]: {"created_by": "arn:aws:iam::123456789012:user/alice", "source_ip_type": "console"}}
+    attribution = {next(r["resource_key"] for r in rows_small if r["type"] == "EBS"): {"created_by": "arn:aws:iam::123456789012:user/alice", "source_ip_type": "console"}}
     summary, usage = run_generate(GOOD, attribution=attribution)
-    action = summary["top_actions"][0]
+    assert [a["resource_id"] for a in summary["top_actions"]] == [r["id"] for r in rows_small]
+    action = next(a for a in summary["top_actions"] if a["type"] == "EBS")
     assert action["monthly_cost"] == 8.0 and action["type"] == "EBS"
     # Pseudonym in, real principal back out.
     assert "user/alice" in action["rationale"] and "principal-1" not in action["rationale"]
@@ -112,12 +121,12 @@ def test_creator_claim_without_attribution_is_rejected():
 
 def test_grounded_numbers_and_ids_in_prose_are_accepted():
     summary, _ = run_generate(act("vol-0a1b2c3d4e5f60001 is a 100 GiB gp3 volume, unattached for 45 days."))
-    assert len(summary["top_actions"]) == 1
+    assert len(summary["top_actions"]) == 3
 
 
 def test_prompt_never_contains_real_principals_or_tag_values():
     rows_small = rows("small")
-    attribution = {rows_small[0]["resource_key"]: {"created_by": "arn:aws:iam::123456789012:user/alice"}}
+    attribution = {next(r["resource_key"] for r in rows_small if r["type"] == "EBS"): {"created_by": "arn:aws:iam::123456789012:user/alice"}}
     prompt, principals = summarize._prompt_rows(rows_small, attribution)
     text = json.dumps(prompt)
     assert "alice" not in text and "team-a" not in text
@@ -132,6 +141,7 @@ def test_prompt_never_contains_real_principals_or_tag_values():
         ({"headline": "x"}, "top_actions"),
         ({**GOOD, "top_actions": "not a list"}, "top_actions"),
         ({**GOOD, "top_actions": [GOOD["top_actions"][0]] * 2}, "duplicate"),
+        ({**GOOD, "top_actions": GOOD["top_actions"][1:]}, "left out"),
         ({**GOOD, "note": "extra"}, "only the schema"),
         ({**GOOD, "top_actions": [{**GOOD["top_actions"][0], "cost": 5}]}, "only the schema"),
         ({**GOOD, "headline": "This volume is 35% of monthly waste."}, "proportion"),
@@ -147,15 +157,26 @@ def test_prompt_never_contains_real_principals_or_tag_values():
     ],
 )
 def test_invalid_output_raises_validation_error(payload, message):
-    key = rows("small")[0]["resource_key"]
+    key = next(r["resource_key"] for r in rows("small") if r["type"] == "EBS")
     with pytest.raises(summarize.SummaryValidationError, match=message):
         run_generate(payload, attribution={key: {"created_by": "arn:aws:iam::1:user/a"}})
 
 
-def test_destructive_action_on_excluded_resource_is_rejected():
-    payload = {**GOOD, "top_actions": [{"resource_id": "vol-0e0e0e0e0e0e0e001", "rationale": "Delete this volume."}]}
-    with pytest.raises(summarize.SummaryValidationError, match="excluded"):
-        run_generate(payload, findings="excluded")
+def test_excluded_resource_never_reaches_the_summary():
+    allowed = {"resource_id": "eipalloc-0e0e0e0e0e0e0", "rationale": "Low monthly cost."}
+    excluded = {"resource_id": "vol-0e0e0e0e0e0e0e001", "rationale": "Delete this volume."}
+    payload = {"headline": "One finding.", "top_actions": [allowed], "risks": []}
+    assert len(run_generate(payload, findings="excluded")[0]["top_actions"]) == 1
+    with pytest.raises(summarize.SummaryValidationError, match="hallucinated"):
+        run_generate({**payload, "top_actions": [allowed, excluded]}, findings="excluded")
+
+
+def test_model_order_is_ignored_and_only_the_top_five_are_explained():
+    top = rows("large")[:5]
+    payload = {"headline": "Five findings need a decision.", "risks": [],
+               "top_actions": [{"resource_id": r["id"], "rationale": "Ranked by its factors."} for r in top[::-1]]}
+    summary, _ = run_generate(payload, findings="large")
+    assert [a["resource_id"] for a in summary["top_actions"]] == [r["id"] for r in top]
 
 
 def test_no_tool_call_is_rejected():
@@ -182,6 +203,8 @@ def test_empty_findings_make_no_bedrock_call(monkeypatch):
     monkeypatch.setattr(summarize, "get_client", Mock(side_effect=AssertionError("no AWS call")))
     out = summarize.handler({**RESULT, "resources": 0}, None)
     assert out["source"] == "deterministic" and out["top_actions"] == []
+    out = summarize.handler({**RESULT, "resources": 0, "suppressed_resources": 2}, None)
+    assert "all 2 findings are suppressed" in out["headline"]
 
 
 def test_handler_emits_token_metrics(monkeypatch, capsys):

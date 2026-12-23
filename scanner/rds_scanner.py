@@ -5,7 +5,7 @@ from scanner.rds_tags import fetch_tags
 from utils.aws_factory import get_client
 from utils.aws_helpers import get_region_from_az, safe_get_first
 from utils.scan_context import CURRENT
-from utils.schema import build_resource
+from utils.schema import age_days, build_resource
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,7 @@ def scan_stopped_rds():
                         if cluster_tag_map.get(c.get("DBClusterArn")) is not None
                         else "unknown",
                         engine=c.get("Engine", "") or "",
+                        age_days=age_days(c.get("ClusterCreateTime")),
                     )
                 )
 
@@ -126,6 +127,7 @@ def scan_stopped_rds():
                         if instance_tag_map.get(i.get("DBInstanceArn")) is not None
                         else "unknown",
                         engine=i.get("Engine", "") or "",
+                        age_days=age_days(i.get("InstanceCreateTime")),
                         instance_class=i.get("DBInstanceClass", "") or "",
                         storage_gb=i.get("AllocatedStorage"),
                         storage_type=i.get("StorageType"),

@@ -4,7 +4,7 @@ import logging
 from utils.aws_factory import get_client
 from utils.aws_helpers import get_region_from_az, log_and_skip, normalize_tags
 from utils.scan_context import CURRENT, protected
-from utils.schema import build_resource
+from utils.schema import age_days, build_resource
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,7 @@ def scan_unattached_ebs():
                         region=region,
                         az=az,
                         reason=reason,
+                        age_days=age_days(v.get("CreateTime")),
                         tags=normalize_tags(v.get("Tags", []), source=f"ebs:{vid}"),
                         size_gb=size,
                         volume_type=v.get("VolumeType", ""),

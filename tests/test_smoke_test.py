@@ -72,10 +72,11 @@ def test_llm_eval_reports_pass_rate_and_fails_on_hallucination():
     from scripts import llm_eval
 
     def converse(**request):
-        first = json.loads(request["messages"][0]["content"][0]["text"])["findings"][0]["resource_id"]
-        rid = "vol-made-up" if "vol-0e0e" in first else first
+        ids = [f["resource_id"] for f in json.loads(request["messages"][0]["content"][0]["text"])["findings"]]
+        if ids == ["eipalloc-0e0e0e0e0e0e0"]:
+            ids = ["vol-made-up"]
         return {"output": {"message": {"content": [{"toolUse": {"name": "submit_summary", "input": {
-            "headline": "h", "top_actions": [{"resource_id": rid, "rationale": "Idle."}], "risks": []}}}]}},
+            "headline": "h", "top_actions": [{"resource_id": i, "rationale": "Idle."} for i in ids], "risks": []}}}]}},
             "usage": {"inputTokens": 10, "outputTokens": 5}}
 
     results = llm_eval.evaluate(Mock(converse=converse), "m")

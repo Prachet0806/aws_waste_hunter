@@ -1,6 +1,7 @@
 """Version 2 identities and canonical details, with generated legacy mirrors."""
 
 import math
+from datetime import datetime, timezone
 
 from utils.aws_helpers import normalize_tags
 
@@ -18,6 +19,13 @@ def resource_identity(resource):
 
 def field(resource, name, default=None):
     return (resource.get("details") or {}).get(name, resource.get(name, default))
+
+
+def age_days(created):
+    """Days since a boto3 creation timestamp, or None when it is missing or naive."""
+    if not isinstance(created, datetime) or created.tzinfo is None:
+        return None
+    return round((datetime.now(timezone.utc) - created).total_seconds() / 86400, 1)
 
 
 def build_resource(

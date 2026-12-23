@@ -1,4 +1,4 @@
-"""AI summary of a finished run. The model writes prose; every number comes from the report.
+"""AI summary of a finished run. Code picks and ranks the findings; the model explains them.
 
 Any failure raises, and the workflow's Catch falls back to the deterministic template.
 """
@@ -17,7 +17,7 @@ from utils.scan_context import protected
 
 logger = setup_logging(__name__)
 
-TOP_N = 25
+TOP_N = 5
 MAX_TOKENS = 600
 TOOL = "submit_summary"
 # One attempt inside the 50 s function; the workflow's Retry owns throttling.
@@ -48,8 +48,11 @@ SCHEMA = {
 }
 SYSTEM = (
     "You summarize an AWS cost-waste report for an engineer. Use only the findings given. "
-    "Pick at most 5 resources worth acting on first and say why in one or two sentences each, "
-    "using their reason, age and creator. Never state dollar amounts, percentages, shares of "
+    "They are already chosen and ranked by fixed rules: return every one of them in top_actions, "
+    "and explain its rank in one or two sentences using its priority_factors, reason, age and "
+    "creator. Do not re-rank them or argue for a different order. State the factors as plain "
+    "facts, without words like 'because' or 'due to'. finding_count is how many findings the "
+    "whole report has. Never state dollar amounts, percentages, shares of "
     "cost or any number that is not in that finding; the email adds real costs itself. Do not "
     "explain why a resource became idle unless its reason says so. Name a creator only as "
     "'created by principal-N' with that finding's own created_by label, and say nothing about "
@@ -66,7 +69,6 @@ MADE = r"(?:created|launched|allocated|provisioned|made|owned)"
 CREATOR = re.compile(rf"\b{MADE}\s+by\s+(\S+)|(\S+)\s+{MADE}\s+(?:this|it|the|these)\b", re.I)
 NUMBER = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*")
 WORDS = {w: str(i) for i, w in enumerate("two three four five six seven eight nine ten".split(), 2)}
-DESTRUCTIVE = re.compile(r"\b(delete|terminate|release|remove|destroy|drop)\b", re.I)
 
 
 class SummaryValidationError(ValueError):
@@ -91,6 +93,8 @@ def _prompt_rows(rows, attribution):
                 "created_by": labels.get(creator),
                 "created_via": entry.get("source_ip_type"),
                 "attribution": entry.get("attribution"),
+                "rank": (row.get("priority") or {}).get("rank"),
+                "priority_factors": (row.get("priority") or {}).get("factors", []),
             }
         )
     return out, {label: arn for arn, label in labels.items()}
@@ -120,12 +124,13 @@ def _check_claims(text, findings, counts=()):
     bare = LABEL.sub("", text)
     for finding in findings:
         bare = bare.replace(finding["resource_id"], "")
-    grounded = _numbers(reasons) | {str(f["age_days"]) for f in findings} | {str(c) for c in counts}
+    grounded = _numbers(reasons) | {str(c) for c in counts}
+    grounded |= {str(f[k]) for f in findings for k in ("age_days", "rank")}
     if not _numbers(bare) <= grounded:
         raise SummaryValidationError("model produced an ungrounded number")
 
 
-def validate(output, rows, findings):
+def validate(output, findings, total):
     """Reject anything not grounded in the findings the model saw.
 
     shortcut: pattern checks on free prose, not proof of truth; if the weekly eval or
@@ -136,15 +141,14 @@ def validate(output, rows, findings):
     headline, actions, risks = (output.get(k) for k in ("headline", "top_actions", "risks"))
     if not isinstance(headline, str) or not headline.strip() or len(headline) > 400:
         raise SummaryValidationError("headline missing or too long")
-    if not isinstance(actions, list) or len(actions) > 5:
-        raise SummaryValidationError("top_actions must be a list of at most 5")
+    if not isinstance(actions, list):
+        raise SummaryValidationError("top_actions must be a list")
     if not isinstance(risks, list) or len(risks) > 5 or not all(
         isinstance(r, str) and len(r) <= 400 for r in risks
     ):
         raise SummaryValidationError("risks must be at most 5 short strings")
-    by_id = {str(r.get("id")): r for r in rows}
-    seen_by_model = {f["resource_id"]: f for f in findings}
-    seen = set()
+    by_id = {f["resource_id"]: f for f in findings}
+    seen = {}
     for action in actions:
         if not isinstance(action, dict) or set(action) - {"resource_id", "rationale"}:
             raise SummaryValidationError("action is not an object with only the schema's fields")
@@ -155,16 +159,16 @@ def validate(output, rows, findings):
             raise SummaryValidationError(f"hallucinated resource_id {rid!r}")
         if rid in seen:
             raise SummaryValidationError(f"duplicate resource_id {rid!r}")
-        seen.add(rid)
-        if protected(by_id[rid].get("tags") or {}) and DESTRUCTIVE.search(why):
-            raise SummaryValidationError(f"destructive action on excluded resource {rid!r}")
+        seen[rid] = dict(action)
         # Checked against its own finding, so one resource's facts cannot back another's.
-        _check_claims(why, [seen_by_model[rid]])
+        _check_claims(why, [by_id[rid]])
+    if len(seen) != len(by_id):
+        raise SummaryValidationError("model left out a ranked finding")
     types = [f["type"] for f in findings]
-    counts = {len(findings), len(actions), *(types.count(t) for t in types)}
+    counts = {total, len(findings), *(types.count(t) for t in types)}
     for text in [headline, *risks]:
         _check_claims(text, findings, counts)
-    return {"headline": headline.strip(), "top_actions": [dict(a) for a in actions], "risks": risks}
+    return {"headline": headline.strip(), "top_actions": [seen[rid] for rid in by_id], "risks": risks}
 
 
 def _restore(text, principals):
@@ -175,13 +179,17 @@ def _restore(text, principals):
 
 def generate(rows, attribution, client, model_id):
     """Call the model once and return (summary, usage). Raises on any failure."""
-    rows = rows[:TOP_N]
+    # The scan already drops excluded resources; never let one reach the model regardless.
+    rows = [r for r in rows if not protected(r.get("tags") or {})]
+    total, rows = len(rows), rows[:TOP_N]
+    if not rows:
+        raise SummaryValidationError("no findings to summarize")
     prompt_rows, principals = _prompt_rows(rows, attribution)
     request = {
         "modelId": model_id,
         "system": [{"text": SYSTEM}],
         "messages": [
-            {"role": "user", "content": [{"text": json.dumps({"findings": prompt_rows})}]}
+            {"role": "user", "content": [{"text": json.dumps({"finding_count": total, "findings": prompt_rows})}]}
         ],
         "inferenceConfig": {"maxTokens": MAX_TOKENS},
         "toolConfig": {
@@ -207,7 +215,7 @@ def generate(rows, attribution, client, model_id):
     calls = [b["toolUse"] for b in blocks if "toolUse" in b and b["toolUse"].get("name") == TOOL]
     if len(calls) != 1:
         raise SummaryValidationError("model did not call the summary tool exactly once")
-    summary = validate(calls[0].get("input"), rows, prompt_rows)
+    summary = validate(calls[0].get("input"), prompt_rows, total)
     by_id = {str(r.get("id")): r for r in rows}
     for action in summary["top_actions"]:
         row = by_id[action["resource_id"]]
@@ -233,9 +241,12 @@ def generate(rows, attribution, client, model_id):
 def handler(event, context):
     bind_log_context(run_id=event.get("run_id"), account_id=event.get("account_id"))
     if not event.get("resources"):
+        suppressed = event.get("suppressed_resources", 0)
         return {
             "source": "deterministic",
-            "headline": "No waste found in this run.",
+            "headline": f"Nothing to act on: all {suppressed} findings are suppressed."
+            if suppressed
+            else "No waste found in this run.",
             "top_actions": [],
             "risks": [],
         }

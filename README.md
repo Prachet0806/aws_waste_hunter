@@ -16,10 +16,10 @@ flowchart LR
   D --> O{Outcome}
 ```
 
-**LLM explains, deterministic core decides.** The model writes the headline, picks up to
-five resources and explains why. It never produces numbers: costs, counts and IDs are
+**LLM explains, deterministic core decides.** Code ranks the findings; the model writes the
+headline and explains the top five. It never produces numbers: costs, counts and IDs are
 attached by code from the report, every `resource_id` it returns must exist in the
-findings, and destructive advice on an excluded resource is rejected. Its prose is checked
+findings, and every ranked finding must be explained. Its prose is checked
 too: money, percentages and shares are rejected, and any other number, creator or stated
 cause must appear in the finding it is about. These are pattern checks, not proof that
 every sentence is true, so read the summary as a pointer into the report. Any failure (throttling, timeout, bad JSON, a hallucinated ID)
@@ -85,6 +85,39 @@ unassessed rather than a missing-tag violation. Discovery completeness and unkno
 are always separate from zero findings.
 For multi-region qualification, deploy the same staging stack in each region and verify
 each regional execution. A single execution does not claim account-wide coverage.
+
+## Acting on findings
+
+**Ranking.** Fixed rules in `reporting/action_plan.py`, not the AI, decide what to act on
+first. Each finding gets points out of 10; ties go to the higher cost.
+
+| Points | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Monthly cost | unpriced or under $0.01 | under $5 | $5+ | $25+ | $100+ |
+| Evidence | | inferred from usage or references | unused state seen directly | | |
+| Undo | no | from a backup | easily | | |
+| Age | unknown or under 30 days | 30+ days | 90+ days | | |
+
+Age is time since creation, not idle time. EC2 and Elastic IPs show it as unknown: AWS
+reports only an instance's last launch, and nothing for addresses. The email lists the top
+five with their reasons even when the AI step fails; the AI explains that list and cannot
+change or reorder it.
+
+**Plans.** `report.md` groups findings by `owner` tag. Each one lists checks to do first, the
+exact AWS CLI commands, and whether the action can be undone. The service never runs these
+commands and has no permission to.
+
+**Suppression.** Two tags hide a finding until a date (inclusive, UTC):
+
+```text
+waste-hunter:suppress-until  = 2027-03-31
+waste-hunter:suppress-reason = DR standby, reviewed by platform team
+```
+
+Suppressed findings are listed in the report with their reason, owner and end date, and
+counted in the email, but not priced. An expired, undated or reasonless suppression is ignored
+and the finding returns with a note. Anyone who can tag a resource can suppress it. For a
+permanent exclusion use `waste-hunter:exclude=true`, which is not listed.
 
 ## Financial interpretation
 
@@ -289,7 +322,7 @@ Artifacts are under `reports/<account>/<region>/<run_id>/`:
 - findings.json: immutable prepared analysis, full scanner outputs, priced findings,
   compliance and report text used for delivery retries. Its write limit matches the
   bounded retry read limit.
-- report.md: complete ranked report, never truncated at 500 rows.
+- report.md: complete ranked report with a plan per finding, never truncated at 500 rows.
 - manifest.json: snapshot written by Finalize, before the email (`stage: finalized`,
   `final_record: delivery.json`). Its status and `delivery.notification` are not terminal.
 - attribution.json: who created each finding, and how complete each lookup was.

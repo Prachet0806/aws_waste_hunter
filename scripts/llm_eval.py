@@ -15,6 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from orchestration.summarize import SummaryValidationError, generate  # noqa: E402
+from reporting.action_plan import prioritize  # noqa: E402
 from utils.schema import resource_identity  # noqa: E402
 
 CASES = ("small", "large", "excluded", "empty")
@@ -26,7 +27,7 @@ def evaluate(client, model_id, fixtures=ROOT / "tests" / "fixtures"):
         rows = json.loads((fixtures / f"findings_{case}.json").read_text())["findings"]
         for row in rows:
             row.setdefault("resource_key", resource_identity(row))
-        rows.sort(key=lambda r: r.get("monthly_cost") or -1, reverse=True)
+        rows = prioritize(rows)
         if not rows:
             # The handler never calls the model for an empty report; nothing to evaluate.
             rows_out.append({"case": case, "ok": True, "note": "no call (empty)"})

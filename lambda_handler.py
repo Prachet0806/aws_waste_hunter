@@ -10,6 +10,7 @@ from compliance.tag_checker import check_tag_compliance, compute_compliance_stat
 from cost_engine.estimator import estimate_monthly_waste
 from delivery.s3_archiver import archive_json, archive_report
 from delivery.sns_sender import send_report
+from reporting.action_plan import owner, prioritize
 from reporting.report_builder import build_notification, build_report
 from scanner.ebs_scanner import scan_unattached_ebs
 from scanner.ec2_scanner import scan_idle_ec2
@@ -22,7 +23,14 @@ from scanner.snapshot_scanner import scan_orphaned_snapshots
 from utils.config import Config
 from utils.logging_config import setup_logging
 from utils.run_store import is_transient_stage_error
-from utils.scan_context import ScanContext, activate, protected
+from utils.scan_context import (
+    SUPPRESS_REASON,
+    SUPPRESS_UNTIL,
+    ScanContext,
+    activate,
+    protected,
+    suppression,
+)
 from utils.schema import resource_identity
 
 logger = setup_logging(__name__)
@@ -42,6 +50,7 @@ def scanners():
 
 EXPECTED_SCANNERS = SCANNER_NAMES
 MAX_MANIFEST_BYTES = 1024 * 1024
+TOP_FINDINGS = 5
 
 
 def _require_artifact_size(size, limit):
@@ -78,6 +87,24 @@ def run_scanner(name, func, config, account_id, deadline):
                 if protected(finding.get("tags", {})):
                     scope.skip(finding.get("id", "unknown"), "protected resource")
                     continue
+                tags = finding.get("tags") or {}
+                active, note = suppression(tags)
+                if active:
+                    # Evaluated, not skipped: coverage stays complete and the report lists it.
+                    scope.suppressed.append(
+                        {
+                            "id": finding.get("id"),
+                            "type": finding.get("type"),
+                            "resource_key": resource_identity(finding),
+                            "finding": finding.get("reason"),
+                            "owner": owner(finding),
+                            "until": tags[SUPPRESS_UNTIL].strip(),
+                            "reason": tags[SUPPRESS_REASON].strip(),
+                        }
+                    )
+                    continue
+                if note:
+                    finding["suppression_note"] = note
                 accepted.append(finding)
             findings = accepted
             result = scope.result(findings, time.monotonic() - started)
@@ -305,6 +332,7 @@ def finalize(
     scan_errors = [e for r in results for e in r.get("errors", [])]
     successes = sum(r["status"] != "failed" for r in results)
     findings = [f for r in results for f in r.get("findings", [])]
+    suppressed = [s for r in results for s in r.get("suppressed", [])]
     inventory = {}
     for result in results:
         for resource in result.get("inventory", []):
@@ -320,6 +348,7 @@ def finalize(
             )
             if successes:
                 estimated, total = estimate_monthly_waste(findings)
+                estimated = prioritize(estimated)
         except Exception as exc:
             scan_errors.append(
                 {
@@ -362,6 +391,11 @@ def finalize(
                 scan_errors, [], estimated, successful_scans=successes
             ),
             "resources": len(findings),
+            "suppressed_resources": len(suppressed),
+            "top_findings": [
+                {k: r.get(k) for k in ("id", "type", "monthly_cost", "priority")}
+                for r in estimated[:TOP_FINDINGS]
+            ],
             "priced_resources": sum(
                 r.get("monthly_cost") is not None for r in estimated
             ),
@@ -427,7 +461,12 @@ def finalize(
         try:
             scope.check()
             report = build_report(
-                estimated, total, violations, scan_errors, compliance_stats=stats
+                estimated,
+                total,
+                violations,
+                scan_errors,
+                compliance_stats=stats,
+                suppressed=suppressed,
             )
             report = (
                 f"Run: {run_id}; scope: {account_id}/{config.region}\n"
@@ -447,6 +486,7 @@ def finalize(
             "result": result,
             "scanners": results,
             "findings": estimated,
+            "suppressed": suppressed,
             "compliance": stats,
             "violations": violations,
             "scan_errors": scan_errors,

@@ -39,7 +39,7 @@ def run_base(result):
 
 
 def ranked_findings(s3, result):
-    """Priced findings from findings.json, most expensive first (unpriced last)."""
+    """Findings from findings.json in priority order; by cost if written before ranking existed."""
     prepared = load_json(
         s3, os.environ["REPORT_BUCKET"], run_base(result) + "/findings.json",
         FINDINGS_MAX_BYTES,
@@ -49,8 +49,10 @@ def ranked_findings(s3, result):
         row.setdefault("resource_key", resource_identity(row))
     return sorted(
         rows,
-        key=lambda r: r.get("monthly_cost") if isinstance(r.get("monthly_cost"), (int, float)) else -1,
-        reverse=True,
+        key=lambda r: (
+            (r.get("priority") or {}).get("rank", 0),
+            -r["monthly_cost"] if isinstance(r.get("monthly_cost"), (int, float)) else 1,
+        ),
     )
 
 
