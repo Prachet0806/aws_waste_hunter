@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -6,11 +7,12 @@ import pytest
 from cost_engine import estimator as e
 
 
-def offer(unit="Hrs", amount="0.1"):
+def offer(unit="Hrs", amount="0.1", usage=""):
     return {
         "PriceList": [
             json.dumps(
                 {
+                    "product": {"attributes": {"usagetype": usage}},
                     "terms": {
                         "OnDemand": {
                             "sku": {
@@ -41,9 +43,21 @@ LOOKUPS = [
 ]
 
 
+USAGE = {
+    "_get_ec2_hourly_price": "",
+    "_get_ebs_gb_month_price": "EBS:VolumeUsage.gp3",
+    "_get_alb_hourly_price": "LoadBalancerUsage",
+    "_get_nlb_hourly_price": "LoadBalancerUsage",
+    "_get_classic_elb_hourly_price": "LoadBalancerUsage",
+    "_get_rds_monthly_price": "InstanceUsage:db.t3.micro",
+    "_get_eip_monthly_price": "PublicIPv4:IdleAddress",
+    "_get_snapshot_gb_month_price": "EBS:SnapshotUsage",
+}
+
+
 @pytest.mark.parametrize("name,args,unit,expected", LOOKUPS)
 def test_live_catalog_units_and_queries(monkeypatch, name, args, unit, expected):
-    client = Mock(get_products=Mock(return_value=offer(unit)))
+    client = Mock(get_products=Mock(return_value=offer(unit, usage=USAGE[name])))
     monkeypatch.setattr(e, "_get_pricing_client", lambda: client)
     assert getattr(e, name)(*args) == expected
     filters = {
@@ -74,7 +88,7 @@ def test_wrong_price_units_rejected(monkeypatch, name, args, unit, expected):
     monkeypatch.setattr(
         e,
         "_get_pricing_client",
-        lambda: Mock(get_products=Mock(return_value=offer("Requests"))),
+        lambda: Mock(get_products=Mock(return_value=offer("Requests", usage=USAGE[name]))),
     )
     assert getattr(e, name)(*args) is None
 
@@ -141,7 +155,10 @@ def test_live_price_requires_complete_catalog_and_records_sku(monkeypatch):
 
 def test_estimate_carries_catalog_rate_evidence(monkeypatch):
     catalog = {
-        "product": {"sku": "SKU-EIP"},
+        "product": {
+            "sku": "SKU-EIP",
+            "attributes": {"usagetype": "USE1-PublicIPv4:IdleAddress"},
+        },
         "terms": {
             "OnDemand": {
                 "offer": {
@@ -346,3 +363,46 @@ def test_static_estimate_golden_values_for_supported_baselines(monkeypatch, regi
     assert [row["monthly_cost"] for row in rows] == [8.50, 10.00, 3.60, 18.00, 13.00]
     assert total == 53.10
     assert all(row["pricing"]["complete"] for row in rows)
+
+
+class RecordedCatalog:
+    """Answers get_products from real, trimmed responses recorded in December 2026."""
+
+    rows = json.loads(
+        (Path(__file__).parent / "fixtures" / "pricing_catalog.json").read_text()
+    )
+
+    def get_products(self, ServiceCode, Filters, **_):
+        def matches(row):
+            values = {**row["product"]["attributes"], "productFamily": row["product"]["productFamily"]}
+            return row["service"] == ServiceCode and all(
+                values.get(f["Field"]) == f["Value"] for f in Filters
+            )
+
+        return {"PriceList": [json.dumps(r) for r in self.rows if matches(r)]}
+
+
+@pytest.mark.parametrize("name,args,mumbai,virginia", [
+    ("_get_ebs_gb_month_price", ("gp3",), 0.0912, 0.08),
+    ("_get_ebs_gb_month_price", ("io1",), 0.131, 0.125),
+    ("_get_ebs_gb_month_price", ("io2",), 0.131, 0.125),
+    ("_get_ebs_gb_month_price", ("standard",), 0.08, 0.05),
+    ("_get_alb_hourly_price", (), 0.0239, 0.0225),
+    ("_get_nlb_hourly_price", (), 0.0239, 0.0225),
+    ("_get_classic_elb_hourly_price", (), 0.0266, 0.025),
+    ("_get_rds_monthly_price", ("db.t4g.micro", "postgres"), 15.33, 11.68),
+    ("_get_eip_monthly_price", (), 3.65, 3.65),
+    ("_get_snapshot_gb_month_price", (), 0.05, 0.05),
+])
+def test_lookups_pick_one_price_from_the_real_catalog(monkeypatch, name, args, mumbai, virginia):
+    monkeypatch.setattr(e, "_get_pricing_client", RecordedCatalog)
+    assert getattr(e, name)(*args, "ap-south-1") == pytest.approx(mumbai)
+    assert getattr(e, name)(*args, "us-east-1") == pytest.approx(virginia)
+
+
+def test_similar_usage_types_are_not_mistaken_for_the_base_one():
+    def matches(found):
+        return e._usage_matches({"product": {"attributes": {"usagetype": found}}}, "LoadBalancerUsage")
+
+    assert matches("LoadBalancerUsage") and matches("APS3-LoadBalancerUsage") and matches("EU-LoadBalancerUsage")
+    assert not matches("TS-LoadBalancerUsage") and not matches("APS3-Outposts-LoadBalancerUsage")
