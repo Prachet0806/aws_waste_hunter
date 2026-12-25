@@ -57,8 +57,10 @@ jobs:
           role-to-assume: ${{ vars.GHA_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: Deploy
+        # SAM looks for samconfig.toml next to the template, so give the full path.
         run: >-
           sam deploy --config-env "$DEPLOY_ENV" --no-confirm-changeset
+          --config-file "$GITHUB_WORKSPACE/samconfig.toml"
           --template-file .aws-sam/build/template.yaml
           --s3-bucket "${{ vars.ARTIFACT_BUCKET }}"
           --role-arn "${{ vars.CFN_EXEC_ROLE_ARN }}"
