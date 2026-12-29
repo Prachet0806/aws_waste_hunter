@@ -9,10 +9,26 @@ from dataclasses import asdict
 from scanner.registry import SCANNER_NAMES
 from utils.aws_factory import get_client
 from utils.config import Config
+from utils.logging_config import bind_log_context
+
+
+def requested_scanners(event):
+    """Optional subset for smoke tests; the schedule never sends one."""
+    names = event.get("scanners")
+    if names is None:
+        return list(SCANNER_NAMES)
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(isinstance(n, str) and n in SCANNER_NAMES for n in names)
+    ):
+        raise ValueError("scanners must be a non-empty list of known scanner names")
+    return list(dict.fromkeys(names))
 
 
 def handler(event, context):
     config = Config.load()
+    scanners = requested_scanners(event)
     account = get_client("sts").get_caller_identity()["Account"]
     identity = event.get("idempotency_key") or event.get("id") or uuid.uuid4().hex
     redrive_key = event.get("redrive_key")
@@ -24,13 +40,14 @@ def handler(event, context):
     run_id = hashlib.sha256(
         f"{account}/{config.region}/{generation}".encode()
     ).hexdigest()
+    bind_log_context(run_id=run_id, account_id=account)
     payload = {
         "schema_version": 2,
         "run_id": run_id,
         "account_id": account,
         "config": asdict(config),
         "event_time": event.get("time"),
-        "scanners": SCANNER_NAMES,
+        "scanners": scanners,
     }
     client = get_client("stepfunctions")
     arn = os.environ["STATE_MACHINE_ARN"]

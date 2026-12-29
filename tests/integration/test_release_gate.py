@@ -122,6 +122,8 @@ def _verify_full_run(session, execution, require_findings=False):
     s3 = session.client("s3")
     with s3.get_object(Bucket=bucket, Key=base + "/manifest.json")["Body"] as body:
         manifest = json.load(body)
+    with s3.get_object(Bucket=bucket, Key=base + "/delivery.json")["Body"] as body:
+        assert json.load(body)["result"] == result
     with s3.get_object(Bucket=bucket, Key=base + "/findings.json")["Body"] as body:
         findings = json.load(body)
     with s3.get_object(Bucket=bucket, Key=base + "/report.md")["Body"] as body:

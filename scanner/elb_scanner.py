@@ -11,7 +11,7 @@ from utils.aws_helpers import (
     safe_get_first,
 )
 from utils.scan_context import CURRENT
-from utils.schema import build_resource
+from utils.schema import age_days, build_resource
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +331,7 @@ def scan_unused_elb():
                         if tag_map.get(lb["LoadBalancerArn"]) is not None
                         else "unknown",
                         lb_type=str(lb_type).upper(),
+                        age_days=age_days(lb.get("CreatedTime")),
                         scheme=lb.get("Scheme", "") or "",
                     )
                 )
@@ -377,6 +378,7 @@ def scan_unused_elb():
                         if classic_tag_map.get(lb_name) is not None
                         else "unknown",
                         lb_type="CLASSIC",
+                        age_days=age_days(lb.get("CreatedTime")),
                         scheme=lb.get("Scheme", "") or "",
                     )
                 )

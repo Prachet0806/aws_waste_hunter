@@ -12,7 +12,7 @@ from utils.aws_helpers import (
     normalize_tags,
 )
 from utils.scan_context import CURRENT, protected
-from utils.schema import build_resource
+from utils.schema import age_days, build_resource
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +240,7 @@ def scan_idle_rds():
                         if tag_map.get(i.get("DBInstanceArn")) is not None
                         else "unknown",
                         engine=i.get("Engine", ""),
+                        age_days=age_days(i.get("InstanceCreateTime")),
                         instance_class=i.get("DBInstanceClass", ""),
                         parent_id=i.get("DBClusterIdentifier"),
                         multi_az=i.get("MultiAZ", False),

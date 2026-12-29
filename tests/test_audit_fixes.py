@@ -197,7 +197,8 @@ def test_prepared_artifact_never_exceeds_replay_read_limit(monkeypatch):
     assert base + "/manifest.json" in s3.objects
 
 
-@pytest.mark.parametrize("failure_point", ["sns", "ack"])
+# SNS delivery moved to the Deliver step (see test_workflow_steps.py).
+@pytest.mark.parametrize("failure_point", ["ack"])
 def test_finalizer_replays_immutable_analysis_after_late_failure(
     monkeypatch, failure_point
 ):
@@ -271,10 +272,14 @@ def test_finalizer_replays_immutable_analysis_after_late_failure(
     result = finalize_run.handler(event, context)
     assert s3.objects[base + "/findings.json"] == first_findings
     assert result["archive_uri"] == "s3://audit-bucket/" + base + "/report.md"
-    assert result["delivery"] == {"archive": True, "notification": True}
+    assert result["delivery"] == {
+        "archive": True,
+        "notification": False,
+        "notification_deferred": True,
+    }
     assert json.loads(s3.objects[base + "/manifest.json"])["result"] == result
     assert store.releases == 1
-    assert len(publish_calls) == (2 if failure_point == "sns" else 1)
+    assert publish_calls == []
 
 
 @pytest.mark.parametrize("artifact", [None, b"{invalid-json"])

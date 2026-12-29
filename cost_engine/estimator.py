@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -52,17 +53,6 @@ PRICING_REGION_MAP = {
     "me-south-1": "Middle East (Bahrain)",
     "me-central-1": "Middle East (UAE)",
     "il-central-1": "Israel (Tel Aviv)",
-}
-
-EBS_VOLUME_TYPE_MAP = {
-    "gp2": "General Purpose",
-    "gp3": "General Purpose",
-    "gp": "General Purpose",
-    "io1": "Provisioned IOPS",
-    "io2": "Provisioned IOPS",
-    "st1": "Throughput Optimized HDD",
-    "sc1": "Cold HDD",
-    "standard": "Magnetic",
 }
 
 _PRICE_CACHE = {}
@@ -446,8 +436,19 @@ def _extract_price_per_unit(pricing_response, allowed_units=None):
     return None
 
 
-def _query_products(service_code, filters, max_pages=3):
-    """Query Pricing get_products with NextToken pagination (bounded)."""
+def _usage_matches(item, usage):
+    """Exact usage type, ignoring the region prefix (APS3-, EU-; us-east-1 often has none)."""
+    data = json.loads(item) if isinstance(item, str) else item
+    found = data.get("product", {}).get("attributes", {}).get("usagetype", "")
+    return re.sub(r"^(?:[A-Z]+\d+|EU)-", "", found) == usage
+
+
+def _query_products(service_code, filters, usage=None, max_pages=3):
+    """Query Pricing get_products with NextToken pagination (bounded).
+
+    The API cannot filter on an unprefixed usage type, so usage is matched here. It drops
+    variants (multi-AZ, Outposts, trust stores, reservations) that share every other filter.
+    """
     pricing = _get_pricing_client()
     collected = {"PriceList": []}
     token = None
@@ -462,6 +463,10 @@ def _query_products(service_code, filters, max_pages=3):
         if not token:
             break
     collected["Incomplete"] = bool(token)
+    if usage:
+        collected["PriceList"] = [
+            item for item in collected["PriceList"] if _usage_matches(item, usage)
+        ]
     return collected
 
 
@@ -505,9 +510,11 @@ def _get_ebs_gb_month_price(volume_type, region):
 
     volume_api_name = volume_type or "gp3"
 
+    # Two types keep pre-API names in the catalog.
+    usage = {"standard": "EBS:VolumeUsage", "io1": "EBS:VolumeUsage.piops"}.get(
+        volume_api_name, f"EBS:VolumeUsage.{volume_api_name}"
+    )
     try:
-        # Prefer the precise volumeApiName attribute (e.g. "gp3") so gp2/gp3/io1
-        # are not all conflated into a single family price.
         response = _query_products(
             "AmazonEC2",
             [
@@ -519,33 +526,10 @@ def _get_ebs_gb_month_price(volume_type, region):
                     "Value": volume_api_name,
                 },
             ],
+            usage,
         )
-        price = _extract_price_per_unit(response, ("GB-Mo", "GB-Month", "GB-Months"))
-
-        # Fall back to the family-level filter for unusual/legacy volume types
-        if price is None:
-            volume_family = EBS_VOLUME_TYPE_MAP.get(volume_type, "General Purpose")
-            response = _query_products(
-                "AmazonEC2",
-                [
-                    {"Type": "TERM_MATCH", "Field": "location", "Value": location},
-                    {
-                        "Type": "TERM_MATCH",
-                        "Field": "productFamily",
-                        "Value": "Storage",
-                    },
-                    {
-                        "Type": "TERM_MATCH",
-                        "Field": "volumeType",
-                        "Value": volume_family,
-                    },
-                ],
-            )
-            price = _extract_price_per_unit(
-                response, ("GB-Mo", "GB-Month", "GB-Months")
-            )
-
-        return price
+        # io2 is listed per "GB-month", the others per "GB-Mo".
+        return _extract_price_per_unit(response, ("GB-Mo", "GB-month"))
     except Exception as e:
         logger.error(f"Error fetching EBS price for {volume_type} in {region}: {e}")
         return None
@@ -565,12 +549,7 @@ def _get_alb_hourly_price(region):
                 {
                     "Type": "TERM_MATCH",
                     "Field": "productFamily",
-                    "Value": "Load Balancer",
-                },
-                {
-                    "Type": "TERM_MATCH",
-                    "Field": "loadBalancerType",
-                    "Value": "Application",
+                    "Value": "Load Balancer-Application",
                 },
                 {
                     "Type": "TERM_MATCH",
@@ -578,6 +557,7 @@ def _get_alb_hourly_price(region):
                     "Value": "LoadBalancing:Application",
                 },
             ],
+            "LoadBalancerUsage",
         )
         return _extract_price_per_unit(response, ("Hrs",))
     except Exception as e:
@@ -599,15 +579,15 @@ def _get_nlb_hourly_price(region):
                 {
                     "Type": "TERM_MATCH",
                     "Field": "productFamily",
-                    "Value": "Load Balancer",
+                    "Value": "Load Balancer-Network",
                 },
-                {"Type": "TERM_MATCH", "Field": "loadBalancerType", "Value": "Network"},
                 {
                     "Type": "TERM_MATCH",
                     "Field": "operation",
                     "Value": "LoadBalancing:Network",
                 },
             ],
+            "LoadBalancerUsage",
         )
         return _extract_price_per_unit(response, ("Hrs",))
     except Exception as e:
@@ -631,13 +611,13 @@ def _get_classic_elb_hourly_price(region):
                     "Field": "productFamily",
                     "Value": "Load Balancer",
                 },
-                {"Type": "TERM_MATCH", "Field": "loadBalancerType", "Value": "Classic"},
                 {
                     "Type": "TERM_MATCH",
                     "Field": "operation",
-                    "Value": "LoadBalancing:Classic",
+                    "Value": "LoadBalancing",
                 },
             ],
+            "LoadBalancerUsage",
         )
         return _extract_price_per_unit(response, ("Hrs",))
     except Exception as e:
@@ -679,7 +659,9 @@ def _get_rds_monthly_price(instance_class, engine, region):
                 {"Type": "TERM_MATCH", "Field": "databaseEngine", "Value": mapped}
             )
     try:
-        response = _query_products("AmazonRDS", filters)
+        response = _query_products(
+            "AmazonRDS", filters, f"InstanceUsage:{instance_class}"
+        )
         price_hourly = _extract_price_per_unit(response, ("Hrs",))
         if price_hourly is None:
             return None
@@ -697,11 +679,16 @@ def _get_eip_monthly_price(region):
         return None
     try:
         response = _query_products(
-            "AmazonEC2",
+            "AmazonVPC",
             [
                 {"Type": "TERM_MATCH", "Field": "location", "Value": location},
-                {"Type": "TERM_MATCH", "Field": "productFamily", "Value": "IP Address"},
+                {
+                    "Type": "TERM_MATCH",
+                    "Field": "group",
+                    "Value": "VPCPublicIPv4Address",
+                },
             ],
+            "PublicIPv4:IdleAddress",
         )
         price_hourly = _extract_price_per_unit(response, ("Hrs",))
         if price_hourly is None:
@@ -728,6 +715,7 @@ def _get_snapshot_gb_month_price(region):
                     "Value": "Storage Snapshot",
                 },
             ],
+            "EBS:SnapshotUsage",
         )
         return _extract_price_per_unit(response, ("GB-Mo", "GB-Month", "GB-Months"))
     except Exception as e:

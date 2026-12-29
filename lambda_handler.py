@@ -10,6 +10,7 @@ from compliance.tag_checker import check_tag_compliance, compute_compliance_stat
 from cost_engine.estimator import estimate_monthly_waste
 from delivery.s3_archiver import archive_json, archive_report
 from delivery.sns_sender import send_report
+from reporting.action_plan import owner, prioritize
 from reporting.report_builder import build_notification, build_report
 from scanner.ebs_scanner import scan_unattached_ebs
 from scanner.ec2_scanner import scan_idle_ec2
@@ -22,7 +23,14 @@ from scanner.snapshot_scanner import scan_orphaned_snapshots
 from utils.config import Config
 from utils.logging_config import setup_logging
 from utils.run_store import is_transient_stage_error
-from utils.scan_context import ScanContext, activate, protected
+from utils.scan_context import (
+    SUPPRESS_REASON,
+    SUPPRESS_UNTIL,
+    ScanContext,
+    activate,
+    protected,
+    suppression,
+)
 from utils.schema import resource_identity
 
 logger = setup_logging(__name__)
@@ -42,6 +50,7 @@ def scanners():
 
 EXPECTED_SCANNERS = SCANNER_NAMES
 MAX_MANIFEST_BYTES = 1024 * 1024
+TOP_FINDINGS = 5
 
 
 def _require_artifact_size(size, limit):
@@ -78,6 +87,24 @@ def run_scanner(name, func, config, account_id, deadline):
                 if protected(finding.get("tags", {})):
                     scope.skip(finding.get("id", "unknown"), "protected resource")
                     continue
+                tags = finding.get("tags") or {}
+                active, note = suppression(tags)
+                if active:
+                    # Evaluated, not skipped: coverage stays complete and the report lists it.
+                    scope.suppressed.append(
+                        {
+                            "id": finding.get("id"),
+                            "type": finding.get("type"),
+                            "resource_key": resource_identity(finding),
+                            "finding": finding.get("reason"),
+                            "owner": owner(finding),
+                            "until": tags[SUPPRESS_UNTIL].strip(),
+                            "reason": tags[SUPPRESS_REASON].strip(),
+                        }
+                    )
+                    continue
+                if note:
+                    finding["suppression_note"] = note
                 accepted.append(finding)
             findings = accepted
             result = scope.result(findings, time.monotonic() - started)
@@ -175,8 +202,13 @@ def _deliver_prepared(
     max_prepared_bytes,
     *,
     already_archived=False,
+    notify=True,
 ):
-    """Replay one immutable analysis snapshot through delivery and acknowledgment."""
+    """Replay one immutable analysis snapshot through delivery and acknowledgment.
+
+    notify=False archives only; the workflow's Deliver step sends the notification
+    after the summary exists.
+    """
     result = deepcopy(prepared["result"])
     if result.get("run_id") != run_id or result.get("account_id") != account_id:
         raise ValueError("Prepared report does not belong to this run")
@@ -218,7 +250,7 @@ def _deliver_prepared(
         if not archived:
             result["status"] = "partial" if successes else "failed"
         result["delivery_errors"] = len(delivery_errors)
-        notified = _safe_deliver(
+        notified = notify and _safe_deliver(
             "send_report",
             lambda text: send_report(text, result),
             build_notification(result, archive_uri),
@@ -231,6 +263,8 @@ def _deliver_prepared(
         scan_errors=len(scan_errors),
         delivery={"archive": archived, "notification": notified},
     )
+    if not notify:
+        result["delivery"]["notification_deferred"] = True
     if report is None or successes == 0 or not (archived or notified):
         result["status"] = "failed"
     elif delivery_errors or scan_errors or partial:
@@ -239,6 +273,9 @@ def _deliver_prepared(
         try:
             archive_json(
                 {
+                    # Without notify this is a snapshot; Deliver writes the terminal record.
+                    "stage": "final" if notify else "finalized",
+                    "final_record": "manifest.json" if notify else "delivery.json",
                     "result": result,
                     "scan_errors": scan_errors,
                     "delivery_errors": delivery_errors,
@@ -252,10 +289,12 @@ def _deliver_prepared(
             if is_transient_stage_error(exc):
                 raise
             result.update(status="failed", manifest_error=str(exc)[:1000])
-    from utils.logging_config import emit_metrics
+    if notify:
+        # In the workflow, Deliver owns the terminal status and emits these instead.
+        from utils.logging_config import emit_metrics
 
-    emit_metrics(result)
-    logger.info("Run completed", extra={"result": result})
+        emit_metrics(result)
+    logger.info("Run completed" if notify else "Run finalized", extra={"result": result})
     return result
 
 
@@ -267,7 +306,12 @@ def finalize(
     deadline=float("inf"),
     durable=True,
     prepared=None,
+    *,
+    notify=True,
+    expected=None,
 ):
+    # A run may request a scanner subset (smoke tests); coverage is judged against it.
+    expected = list(expected or EXPECTED_SCANNERS)
     if prepared is not None:
         with activate(ScanContext("finalize", config, account_id, deadline)):
             return _deliver_prepared(
@@ -277,16 +321,18 @@ def finalize(
                 durable,
                 4 * config.max_finalizer_total_bytes,
                 already_archived=True,
+                notify=notify,
             )
     outcomes = {r.get("scanner"): r for r in results}
     discovery_complete = (
-        len(results) == len(EXPECTED_SCANNERS)
-        and set(outcomes) == set(EXPECTED_SCANNERS)
+        len(results) == len(expected)
+        and set(outcomes) == set(expected)
         and all(r.get("discovery_complete") is True for r in results)
     )
     scan_errors = [e for r in results for e in r.get("errors", [])]
     successes = sum(r["status"] != "failed" for r in results)
     findings = [f for r in results for f in r.get("findings", [])]
+    suppressed = [s for r in results for s in r.get("suppressed", [])]
     inventory = {}
     for result in results:
         for resource in result.get("inventory", []):
@@ -302,6 +348,7 @@ def finalize(
             )
             if successes:
                 estimated, total = estimate_monthly_waste(findings)
+                estimated = prioritize(estimated)
         except Exception as exc:
             scan_errors.append(
                 {
@@ -344,18 +391,23 @@ def finalize(
                 scan_errors, [], estimated, successful_scans=successes
             ),
             "resources": len(findings),
+            "suppressed_resources": len(suppressed),
+            "top_findings": [
+                {k: r.get(k) for k in ("id", "type", "monthly_cost", "priority")}
+                for r in estimated[:TOP_FINDINGS]
+            ],
             "priced_resources": sum(
                 r.get("monthly_cost") is not None for r in estimated
             ),
             "inventory_resources": len(inventory),
             "discovery_complete": discovery_complete,
             "discovery_coverage": {
-                "expected_scanners": len(EXPECTED_SCANNERS),
+                "expected_scanners": len(expected),
                 "reported_scanners": len(results),
                 "complete_scanners": sum(
                     r.get("discovery_complete") is True for r in results
                 ),
-                "missing_scanners": sorted(set(EXPECTED_SCANNERS) - set(outcomes)),
+                "missing_scanners": sorted(set(expected) - set(outcomes)),
             },
             "no_metrics": sum(
                 any(
@@ -409,7 +461,12 @@ def finalize(
         try:
             scope.check()
             report = build_report(
-                estimated, total, violations, scan_errors, compliance_stats=stats
+                estimated,
+                total,
+                violations,
+                scan_errors,
+                compliance_stats=stats,
+                suppressed=suppressed,
             )
             report = (
                 f"Run: {run_id}; scope: {account_id}/{config.region}\n"
@@ -429,6 +486,7 @@ def finalize(
             "result": result,
             "scanners": results,
             "findings": estimated,
+            "suppressed": suppressed,
             "compliance": stats,
             "violations": violations,
             "scan_errors": scan_errors,
@@ -442,6 +500,7 @@ def finalize(
             run_id,
             durable,
             4 * config.max_finalizer_total_bytes,
+            notify=notify,
         )
 
 

@@ -4,10 +4,13 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 
 from scanner.registry import REQUIRED_DISCOVERY
 
 CURRENT = ContextVar("scan_context", default=None)
+SUPPRESS_UNTIL = "waste-hunter:suppress-until"
+SUPPRESS_REASON = "waste-hunter:suppress-reason"
 
 
 @dataclass
@@ -20,6 +23,7 @@ class ScanContext:
     inventory: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
     skips: list = field(default_factory=list)
+    suppressed: list = field(default_factory=list)
     operations: dict = field(default_factory=dict)
     operation_details: dict = field(default_factory=dict)
     scan_window: dict = field(default_factory=dict)
@@ -121,6 +125,7 @@ class ScanContext:
             else "partial",
             "discovery_complete": complete,
             "findings": findings,
+            "suppressed": self.suppressed,
             "inventory": list(self.inventory.values()),
             "scan_window": self.scan_window,
             "discovered_count": len(self.inventory),
@@ -169,3 +174,24 @@ def protected(tags):
     return any(
         str(tags.get(k, "")).lower() == v.lower() for k, v in rules.items()
     ) or any(k.startswith("aws:backup:") or k.startswith("aws:dlm:") for k in tags)
+
+
+def suppression(tags, today=None):
+    """Return (active, note) from a resource's suppression tags.
+
+    Needs a reason and an ISO date, inclusive in UTC. Anything else leaves the finding
+    visible with a note, so a typo can never hide waste.
+    """
+    until = str(tags.get(SUPPRESS_UNTIL) or "").strip()
+    reason = str(tags.get(SUPPRESS_REASON) or "").strip()
+    if not until:
+        return False, f"suppression ignored: no {SUPPRESS_UNTIL} tag" if reason else None
+    try:
+        last_day = date.fromisoformat(until)
+    except ValueError:
+        return False, f"suppression ignored: {SUPPRESS_UNTIL} is not a YYYY-MM-DD date"
+    if last_day < (today or datetime.now(timezone.utc).date()):
+        return False, f"suppression expired on {last_day}"
+    if not reason:
+        return False, f"suppression ignored: no {SUPPRESS_REASON} tag"
+    return True, None
