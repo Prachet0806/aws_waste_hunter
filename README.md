@@ -206,6 +206,11 @@ Required GitHub settings (IAM trusts whatever reaches `main`, so these protect `
 2. Settings -> Rules: a ruleset on `main` that requires a pull request and the `test`
    check, and blocks force pushes and deletion. This is what protects `ci.yml` itself.
 
+Last, set the repository variable `DEPLOY_ENABLED` to `true`. Until then pushes to `main` run
+the tests only, and both deploys and the weekly eval are skipped. Do it after the two steps
+above: GitHub creates a missing `prod` environment with no reviewer on its first deploy.
+Delete the variable or set anything else to pause deploys.
+
 Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) proposes updates.
 
 Prod Scanner and Finalizer deploy with `Canary10Percent5Minutes`. Because the schedule is

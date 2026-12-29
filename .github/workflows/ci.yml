@@ -32,7 +32,8 @@ jobs:
 
   deploy-staging:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Off until the DEPLOY_ENABLED repository variable is 'true'; skips deploy-prod too.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: staging
     permissions:

@@ -8,7 +8,7 @@ permissions:
 jobs:
   eval:
     # The eval role trusts only refs/heads/main; dispatches from other branches cannot assume it.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
