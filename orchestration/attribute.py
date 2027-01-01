@@ -17,6 +17,7 @@ from orchestration.run_artifacts import (
 from utils.aws_factory import get_client
 from utils.logging_config import bind_log_context, setup_logging
 from utils.run_store import is_transient_stage_error
+from utils.schema import field
 
 logger = setup_logging(__name__)
 
@@ -30,6 +31,7 @@ CREATE_EVENTS = {
     "ELB": {"CreateLoadBalancer"},
 }
 HISTORY_DAYS = 90
+LAUNCH_WINDOW = timedelta(minutes=5)
 MIN_INTERVAL = 0.5  # LookupEvents allows about 2 requests/second per account and region.
 MAX_PAGES = 3
 # No hidden SDK retries: every request must go through the pacer and its deadline.
@@ -82,14 +84,33 @@ def lookup(client, row, pacer, now):
     names = CREATE_EVENTS.get(row.get("type"))
     if not names:
         return _unresolved("unsupported resource type", False)
+    start = now - timedelta(days=HISTORY_DAYS)
+    result = _search(client, row, str(row["id"]), names, pacer, start, now)
+    instance_id, created = field(row, "instance_id"), field(row, "created_at")
+    if (
+        row["type"] == "EBS" and instance_id and created
+        and result["attribution"] == "not found in 90-day history"
+    ):
+        # A disk made by a launch is recorded only under the instance. The time window keeps
+        # a disk that was attached later from being credited to whoever launched the server.
+        created = datetime.fromisoformat(created)
+        return _search(
+            client, row, instance_id, {"RunInstances"}, pacer,
+            created - LAUNCH_WINDOW, created + LAUNCH_WINDOW,
+        )
+    return result
+
+
+def _search(client, row, name, names, pacer, start, end):
+    """The first event called one of `names` for one resource name, between two times."""
     token = None
     for _ in range(MAX_PAGES):
         params = {
             "LookupAttributes": [
-                {"AttributeKey": "ResourceName", "AttributeValue": str(row["id"])}
+                {"AttributeKey": "ResourceName", "AttributeValue": name}
             ],
-            "StartTime": now - timedelta(days=HISTORY_DAYS),
-            "EndTime": now,
+            "StartTime": start,
+            "EndTime": end,
             "MaxResults": 50,
         }
         if token:

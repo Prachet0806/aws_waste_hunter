@@ -31,7 +31,9 @@ falls back to the deterministic template email and fires `SummaryFallbackAlarm`.
 - **Runs are idempotent.** Duplicate triggers reuse an execution, redrive requires a key, S3 reports reject conflicting overwrite, and DynamoDB acknowledgment is conditional.
 - **Safe to run.** The IAM policy omits cleanup permissions, deployments are gated by a pre-traffic check and canary, and scanners have isolated timeouts.
 
-**Evidence:** An 80% coverage gate, botocore Stubber contract tests, and an opt-in multi-region release gate against direct AWS inventory reads.
+**Evidence:** An 80% coverage gate, botocore Stubber contract tests, and an opt-in multi-region release gate against direct AWS inventory reads. A live staging run on 2027-01-01 passed end to end
+except the Bedrock summary, which is blocked at account level; the template email went out
+instead. See [the results](NEXT_STEPS_PLAN.md#live-aws-staging-test-2027-01-01).
 
 **Not claimed:** Invoice-accurate costs or realized savings.
 
@@ -43,13 +45,14 @@ EventBridge -> starter Lambda -> Step Functions Standard -> isolated scanner Lam
 Converse, forced tool output, 60 s timeout, retry then catch) -> deliver (SNS email, once
 per run via a DynamoDB lease, `delivery.json`).
 
-Attribution runs after Finalize, not before it as first planned: costs, and so the
-"top 50 by cost" cap, only exist once findings are priced. It uses only the free 90-day
+Attribution runs after Finalize because costs, and so the "top 50 by cost" cap, only exist once findings are priced. It uses only the free 90-day
 event history (no trail). Older resources are labelled `unavailable (beyond 90-day
 history)`, lookups past the cap `skipped (cap)`, and searches cut short `incomplete (page
-limit reached)` or `incomplete (time budget)`. `history_exhausted` in `attribution.json`
-is true only when the whole window was searched; nothing is guessed. Principal ARNs are
-replaced with `principal-N` labels before the prompt and restored in the email.
+limit reached)` or `incomplete (time budget)`. CloudTrail records a disk made by a server
+launch only under the server, so an attached volume falls back to the `RunInstances` event
+within five minutes of its creation; once detached it stays `not found`.
+`history_exhausted` in `attribution.json` is true only when the whole window was searched;
+nothing is guessed. Principal ARNs are replaced with `principal-N` labels before the prompt and restored in the email.
 
 Observability: X-Ray active tracing on every function and the state machine (one service
 map per run), JSON Lambda logs where every line carries `run_id`, `scanner` and
@@ -361,8 +364,9 @@ export STARTER_FUNCTION_NAME=<stack-containing-staging>-StarterFunction
 python -m pytest -m staging -o addopts=
 ```
 
-Live deployment, workload-specific pricing, Linux packaging and a complete weekly
-observation cycle must be verified before production promotion. Source tests do not
+Linux packaging, deployment and a full scan of demo resources passed on a live staging
+stack (2027-01-01, one region). The Bedrock summary, workload-specific pricing and a complete
+weekly observation cycle must still be verified before production promotion. Source tests do not
 prove AWS permissions, subscriber receipt, real workload classification or realized savings.
 The opt-in release gate in `tests/integration/test_release_gate.py` checks three
 consecutive full runs after one intentional aborted execution and fresh redrive, plus

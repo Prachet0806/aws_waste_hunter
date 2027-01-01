@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from scanner import ebs_scanner
 
 
@@ -155,3 +157,16 @@ def test_scan_unattached_ebs_empty_result(monkeypatch):
     results = ebs_scanner.scan_unattached_ebs()
 
     assert len(results) == 0
+
+
+def test_volume_on_stopped_instance_records_what_attribution_needs(monkeypatch):
+    created = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    volumes = [{"Volumes": [{"VolumeId": "vol-1", "State": "in-use", "Size": 8, "CreateTime": created,
+                             "Attachments": [{"InstanceId": "i-1"}]}]}]
+    instances = [{"Reservations": [{"Instances": [{
+        "InstanceId": "i-1", "State": {"Name": "stopped"},
+        "BlockDeviceMappings": [{"Ebs": {"VolumeId": "vol-1"}}]}]}]}]
+    monkeypatch.setattr(ebs_scanner, "_ec2_client", FakeEC2Client(volumes, instances))
+    details = ebs_scanner.scan_unattached_ebs()[0]["details"]
+    assert details["instance_id"] == "i-1"
+    assert details["created_at"] == created.isoformat()

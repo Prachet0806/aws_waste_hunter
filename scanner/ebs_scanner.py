@@ -96,6 +96,7 @@ def scan_unattached_ebs():
                     size = int(v.get("Size", 0) or 0)
                 except (TypeError, ValueError):
                     size = 0
+                created = v.get("CreateTime")
                 volumes.append(
                     build_resource(
                         "EBS",
@@ -103,13 +104,15 @@ def scan_unattached_ebs():
                         region=region,
                         az=az,
                         reason=reason,
-                        age_days=age_days(v.get("CreateTime")),
+                        age_days=age_days(created),
                         tags=normalize_tags(v.get("Tags", []), source=f"ebs:{vid}"),
                         size_gb=size,
                         volume_type=v.get("VolumeType", ""),
                         iops=v.get("Iops"),
                         throughput=v.get("Throughput"),
                         state=state or ("available" if not attachments else "in-use"),
+                        created_at=created.isoformat() if age_days(created) is not None else None,
+                        instance_id=attachments[0].get("InstanceId") if attachments else None,
                     )
                 )
 

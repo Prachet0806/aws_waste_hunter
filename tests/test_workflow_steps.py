@@ -257,6 +257,31 @@ def test_creating_event_is_found_for_each_type(typ, name):
     assert out["created_by"].endswith("user/alice") and out["source_ip_type"] == "cli/sdk"
 
 
+def test_disk_made_by_a_server_launch_is_found_under_the_server():
+    created = NOW - timedelta(days=5)
+    row = {"id": "vol-1", "type": "EBS", "age_days": 5,
+           "details": {"instance_id": "i-1", "created_at": created.isoformat()}}
+    client = Mock()
+    client.lookup_events.side_effect = [{"Events": []}, {"Events": [event("StopInstances", "i-1"), event("RunInstances", "i-1")]}]
+    out = attribute.lookup(client, row, attribute._Pacer(sleep=lambda s: None), NOW)
+    assert out["attribution"] == "found" and out["event_name"] == "RunInstances"
+    params = client.lookup_events.call_args.kwargs
+    assert params["LookupAttributes"][0]["AttributeValue"] == "i-1"
+    # Only launches around the disk's creation count, so a disk attached later gets no creator.
+    assert params["StartTime"] == created - attribute.LAUNCH_WINDOW
+    assert params["EndTime"] == created + attribute.LAUNCH_WINDOW
+    assert lookup_one(row, [{"Events": []}, {"Events": []}])["attribution"].startswith("not found")
+
+
+@pytest.mark.parametrize("row, responses", [
+    ({"id": "v", "type": "EBS", "age_days": 200}, [{"Events": []}]),
+    ({"id": "v", "type": "EBS"}, ["throttle"] * 3),
+])
+def test_server_fallback_is_skipped_when_it_cannot_help(row, responses):
+    row["details"] = {"instance_id": "i-1", "created_at": "2026-05-15T00:00:00+00:00"}
+    assert lookup_one(row, responses)["attribution"].startswith("unavailable")
+
+
 def test_console_and_service_sources():
     console = lookup_one({"id": "v", "type": "EBS"}, [{"Events": [event("CreateVolume", "v", agent="console.amazonaws.com")]}])
     assert console["source_ip_type"] == "console"
