@@ -215,12 +215,28 @@ The January staging stack has a pre-traffic hook that accepts only an AI summary
 alone first, or it may reject the new version:
 
 1. `sam build`, then `python scripts/stage_hook_update.py --stack waste-hunter-staging --region ap-south-1`.
-   It creates a change set and deletes it again if anything but the hook and its role would change.
-2. Run the `execute-change-set` command it prints, wait for `UPDATE_COMPLETE`, and compare the
-   function's `CodeSha256` with the printed hash.
-3. Deploy the application through the pipeline. Until that first deploy succeeds, the old code is
-   in the SAM-managed bucket, which `waste-hunter-cfn-exec` cannot read, so a rollback could get
-   stuck. Give the role temporary `s3:GetObject` on that bucket and remove it afterwards.
+   It creates a change set, and deletes it again if anything but the hook and its role would change
+   or if the hook's code would not. A role-only update would leave the old hook in place.
+2. Run the `execute-change-set` command it prints and wait for `UPDATE_COMPLETE`. Then compare the
+   deployed hash with the printed one. Do not continue unless they match; `UPDATE_COMPLETE` alone
+   is not proof:
+   `aws lambda get-function-configuration --function-name CodeDeployHook_waste-hunter-staging-PreTraffic --query CodeSha256`
+3. Make a rollback possible **before** starting the application update. The role
+   `waste-hunter-cfn-exec` can read only the bootstrap bucket, but a rollback has to fetch the
+   previous packages from the SAM-managed bucket. A successful update never tests this.
+   - Run `python scripts/stage_hook_update.py --stack waste-hunter-staging --region ap-south-1 --check`.
+     It lists every package the deployed template uses and fails if one is missing. Save the list.
+     This proves only that the files exist and that *you* can read them.
+   - Grant the role `s3:GetObject` on exactly those ARNs, as an inline policy named
+     `TemporaryRollbackAccess` (`aws iam put-role-policy`).
+   - Check the role itself. Every result must be `allowed`:
+     `aws iam simulate-principal-policy --policy-source-arn <waste-hunter-cfn-exec ARN> --action-names s3:GetObject --resource-arns <ARNs> --query 'EvaluationResults[].[EvalResourceName,EvalDecision]'`
+     The simulation does not read the bucket or key policy, so check those for a deny as well.
+4. Deploy the application through the pipeline. Keep the grant until the stack reaches
+   `UPDATE_COMPLETE`, or until a rollback reaches `UPDATE_ROLLBACK_COMPLETE`.
+5. After a successful update, run `--check` again. Once it lists none of the saved ARNs, remove the
+   grant: `aws iam delete-role-policy --role-name waste-hunter-cfn-exec --policy-name TemporaryRollbackAccess`.
+   After a rollback, keep it for the next attempt.
 
 The bootstrap roles have fixed names and cover one region. A stack in a second region is deployed
 with admin credentials and does not qualify the deployment role.

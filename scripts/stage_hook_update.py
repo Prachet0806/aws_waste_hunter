@@ -42,6 +42,28 @@ def unexpected(changes):
     )
 
 
+def updates_code(changes):
+    """A hook listed only because its role changes keeps its old code, so look for Code itself."""
+    return any(
+        c["ResourceChange"]["LogicalResourceId"] == HOOK
+        and any(d.get("Target", {}).get("Name") == "Code" for d in c["ResourceChange"].get("Details", []))
+        for c in changes
+    )
+
+
+def packages(template):
+    """(bucket, key) of every S3 file a rollback to this template has to read again."""
+    found = set()
+    for resource in template["Resources"].values():
+        for name in ("CodeUri", "DefinitionUri"):
+            uri = (resource.get("Properties") or {}).get(name)
+            if isinstance(uri, dict):
+                found.add((uri["Bucket"], uri["Key"]))
+            elif uri:
+                found.add(tuple(uri.removeprefix("s3://").split("/", 1)))
+    return sorted(found)
+
+
 def bundle(folder):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -57,7 +79,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stack", required=True)
     parser.add_argument("--region", required=True)
-    parser.add_argument("--check", action="store_true", help="read-only: compare templates and stop")
+    parser.add_argument("--check", action="store_true", help="read-only: compare templates, list packages and stop")
     args = parser.parse_args()
     session = boto3.Session(region_name=args.region)
     cfn = session.client("cloudformation")
@@ -70,6 +92,10 @@ def main():
         before = json.loads(json.dumps(deployed, default=str))
         print("artifact bucket:", bucket)
         print("resources that differ:", [k for k in changed["Resources"] if changed["Resources"][k] != before["Resources"][k]])
+        print("packages a rollback would need:")
+        for package, key in packages(deployed):
+            session.client("s3").head_object(Bucket=package, Key=key)
+            print(f"  arn:aws:s3:::{package}/{key}")
         return
 
     build = ROOT / ".aws-sam/build" / HOOK
@@ -79,11 +105,18 @@ def main():
         sys.exit("The build is older than the source: run sam build first")
     body = bundle(build)
     digest = hashlib.sha256(body)
+    expected = base64.b64encode(digest.digest()).decode()
+    live = session.client("lambda").get_function_configuration(
+        FunctionName=f"CodeDeployHook_{args.stack}-PreTraffic"
+    )["CodeSha256"]
     key = f"{args.stack}/hook-{digest.hexdigest()[:32]}"
     s3 = session.client("s3")
     s3.put_object(Bucket=bucket, Key=key, Body=body)
     template_key = key + ".template"
     template = hook_only(deployed, new, f"s3://{bucket}/{key}")
+    if live == expected and template == json.loads(json.dumps(deployed, default=str)):
+        print("Nothing to do: the stack already has this hook, code hash", live)
+        return
     s3.put_object(Bucket=bucket, Key=template_key, Body=json.dumps(template).encode())
     stack = cfn.describe_stacks(StackName=args.stack)["Stacks"][0]
     name = f"hook-only-{int(time.time())}"
@@ -106,10 +139,12 @@ def main():
         detail = change["ResourceChange"]
         print(detail["Action"], detail["LogicalResourceId"], "replacement:", detail.get("Replacement"))
     extra = unexpected(changes)
-    if extra or not changes:
+    if extra or not (updates_code(changes) or live == expected):
         cfn.delete_change_set(StackName=args.stack, ChangeSetName=name)
-        sys.exit(f"Change set deleted: it was empty or would also change {extra}")
-    print("Hook code hash after the update should be:", base64.b64encode(digest.digest()).decode())
+        sys.exit(f"Change set deleted: it would also change {extra}" if extra
+                 else "Change set deleted: it would leave the old hook code in place")
+    print("Hook code hash now:", live)
+    print("Hook code hash after the update must be:", expected)
     print(f"Only the hook changes. To apply it:\naws cloudformation execute-change-set --region {args.region} "
           f"--stack-name {args.stack} --change-set-name {name}")
 
