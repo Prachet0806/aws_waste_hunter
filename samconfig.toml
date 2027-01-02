@@ -9,7 +9,7 @@ region = "ap-south-1"
 capabilities = "CAPABILITY_IAM CAPABILITY_AUTO_EXPAND"
 confirm_changeset = false
 fail_on_empty_changeset = false
-parameter_overrides = "Environment=staging ScheduleEnabled=false LogRetentionDays=7 EnableAlarms=false ReserveConcurrency=false"
+parameter_overrides = "Environment=staging ScheduleEnabled=true LogRetentionDays=7 EnableAlarms=true ReserveConcurrency=false SummaryMode=deterministic"
 tags = "Project=\"waste-hunter\" Environment=\"staging\""
 
 [prod.deploy.parameters]

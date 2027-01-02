@@ -86,13 +86,17 @@ class HookCheckFailed(RuntimeError):
     pass
 
 
-def check(function_name, event, response):
+def check(function_name, event, response, mode="bedrock"):
     with response["Payload"] as body:
         out = json.loads(body.read())
     name = function_name.rsplit("-", 1)[-1]
     if response.get("FunctionError"):
         # The workflow falls back on these, so they say nothing about the new version.
-        if name == "SummarizeFunction" and out.get("errorType") in TOLERATED_SUMMARY_ERRORS:
+        if (
+            name == "SummarizeFunction"
+            and mode == "bedrock"
+            and out.get("errorType") in TOLERATED_SUMMARY_ERRORS
+        ):
             logger.warning("Summarize reached the model but fell back: %s", out)
             return out
         raise HookCheckFailed(f"new version raised: {out!r}"[:2000])
@@ -106,7 +110,9 @@ def check(function_name, event, response):
         and delivery.get("archive") is True,
         "AttributeFunction": lambda: out.get("entries") == 1
         and str(out.get("key", "")).endswith("/attribution.json"),
-        "SummarizeFunction": lambda: out.get("source") == "llm" and bool(out.get("headline")),
+        "SummarizeFunction": lambda: out.get("source")
+        == {"bedrock": "llm", "deterministic": "deterministic"}.get(mode)
+        and bool(out.get("headline")),
         "DeliverFunction": lambda: out.get("run_id") == event["run_id"]
         and out.get("summary_source") == "deterministic"
         and out.get("delivery_errors") == 0
@@ -128,10 +134,17 @@ def handler(event, context):
         payload = fixture(name, deployment_id, account_id)
         if name.endswith(("-AttributeFunction", "-SummarizeFunction")):
             archive_json({"findings": prioritize([FINDING])}, run_base(payload) + "/findings.json")
-        response = get_client("lambda", config=INVOKE_CONFIG).invoke(
+        client = get_client("lambda", config=INVOKE_CONFIG)
+        mode = "bedrock"
+        if name.endswith("-SummarizeFunction"):
+            # Ask the version under test, not this function's own settings: both can change in
+            # one stack update, and this hook may still be running its previous revision.
+            settings = client.get_function_configuration(FunctionName=name, Qualifier=version)
+            mode = settings.get("Environment", {}).get("Variables", {}).get("SUMMARY_MODE", mode)
+        response = client.invoke(
             FunctionName=name, Qualifier=version, Payload=json.dumps(payload).encode()
         )
-        check(name, payload, response)
+        check(name, payload, response, mode)
         logger.info("Pre-traffic check passed for %s:%s", name, version)
         status = "Succeeded"
     except Exception:

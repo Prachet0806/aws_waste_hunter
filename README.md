@@ -25,6 +25,10 @@ cause must appear in the finding it is about. These are pattern checks, not proo
 every sentence is true, so read the summary as a pointer into the report. Any failure (throttling, timeout, bad JSON, a hallucinated ID)
 falls back to the deterministic template email and fires `SummaryFallbackAlarm`.
 
+`SummaryMode=deterministic` turns the model off on purpose: no Bedrock client is created, the
+rule-based email goes out, and `SummaryFallbackAlarm` stays quiet. Staging uses it while the
+account has no model access. The default is `bedrock`.
+
 **What's different**
 
 - **Unknowns stay unknown.** Unpriced rows are null; `high_waste` is null if discovery or pricing is incomplete. Failed live price lookup does not use illustrative prices.
@@ -221,8 +225,8 @@ weekly, the canary alarm rarely sees traffic, so a CodeDeploy pre-traffic hook i
 new version first (Scanner: a real EIP scan; Finalizer: an all-scanners-failed run that
 exercises S3 and the lease table) and rolls back before traffic moves if the result is
 wrong. Attribute, Summarize and Deliver go through the same hook, then switch all at once:
-it runs a real CloudTrail lookup, a real model call and a delivery that skips only the
-email. A stack's first deploy has no old version to shift from, so there only the smoke
+it runs a real CloudTrail lookup, a summary in the new version's own `SummaryMode` (a real
+model call for `bedrock`) and a delivery that skips only the email. A stack's first deploy has no old version to shift from, so there only the smoke
 test applies. Hook runs emit metrics under `<stack>-hook` so they never trip run alarms.
 
 The smoke test (`scripts/smoke_test.py`) invokes the real Starter with a two-scanner subset
@@ -241,7 +245,7 @@ only call `bedrock:InvokeModel` on one model, and fails on any schema or halluci
 | Item | Steady state |
 |---|---|
 | Lambda, Step Functions, DynamoDB, S3, SNS | cents (weekly run) |
-| CloudWatch alarms: about 15 in prod, 4 in staging | about $1.90/month |
+| CloudWatch alarms: about 16 each in prod and staging | about $2.20/month |
 | X-Ray, logs (7/30-day retention) | under $0.50/month |
 | Bedrock Claude Haiku 5.5, about 50 calls/month | about $0.03/month |
 | CloudTrail event history | free (no trail is created) |

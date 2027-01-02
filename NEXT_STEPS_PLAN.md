@@ -55,9 +55,10 @@ Done on staging, 2027-01-01:
 
 Pending:
 
-- [ ] Get Bedrock model access, then verify the AI summary and a stack update through the pre-traffic hook.
+- [ ] Update the existing staging stack in `SummaryMode=deterministic` through the deployment role and the pre-traffic hook.
+- [ ] Get Bedrock model access, then verify the AI summary in `SummaryMode=bedrock`.
 - [ ] Subscribe to the SNS health topic and confirm receipt.
-- [ ] Verify deployment-role separation (bootstrap stack) and account isolation.
+- [ ] Verify deployment-role separation (bootstrap stack).
 - [ ] Confirm incomplete metrics cannot create idle findings; validate CloudWatch dimensions.
 - [ ] Verify protected/shared snapshots and failed AMI discovery suppress recommendations.
 - [ ] Verify active Multi-Attach volumes and Aurora members do not overlap financially.
@@ -73,6 +74,8 @@ Pending:
       accounts need billing-owned application allocation.
 - [ ] Pass the release gate: three consecutive full scans, including the recovery run, and at least
       two regions, all checked against direct AWS inventory. Local tests cannot replace this.
+      The sandbox account is shared, so this proves correct results for a stable inventory, not
+      account isolation. Seed only gp3 and EIP waste: an unpriced finding fails the gate.
 - [ ] Observe a weekly cycle and compare results with independent resource review.
 - [ ] Approve production cutover and retain rollback artifacts/evidence.
 

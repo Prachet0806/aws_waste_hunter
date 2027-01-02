@@ -4,11 +4,12 @@
 #
 #   scripts/seed_demo_waste.sh               # volume, snapshot, EIP, stopped t4g.nano
 #   scripts/seed_demo_waste.sh --with-elb    # plus an ALB with no listeners/targets
-#   scripts/seed_demo_waste.sh --with-rds    # plus a db.t4g.micro (delete within 1 hour)
+#   scripts/seed_demo_waste.sh --with-rds    # plus a stopped db.t4g.micro (about 10-20 minutes)
 #
-# Scanner rules to keep in mind: unattached volumes and unassociated EIPs are flagged at
-# once; snapshots must be older than MIN_SNAPSHOT_AGE_DAYS (7) and idle EC2/RDS need 7 days
-# of metrics, so fresh ones show up as skipped/inventory rather than findings.
+# Scanner rules to keep in mind: unattached volumes, unassociated EIPs and stopped databases
+# are flagged at once (stopped databases are unpriced, so that run is "partial"). Snapshots must
+# be older than MIN_SNAPSHOT_AGE_DAYS (7), load balancers must be 7 days old, and idle EC2/RDS
+# need 7 days of metrics, so fresh ones show up as skipped/inventory rather than findings.
 set -euo pipefail
 
 REGION="${AWS_REGION:-ap-south-1}"
@@ -57,9 +58,10 @@ if $WITH_ELB; then
     --query 'Subnets[0:2].SubnetId' --output text)
   # shellcheck disable=SC2086
   LB=$(aws elbv2 create-load-balancer --name waste-hunter-demo-alb --type application \
+    --scheme internal \
     --subnets $SUBNETS --tags Key=Project,Value=waste-hunter-demo \
     --query 'LoadBalancers[0].LoadBalancerArn' --output text)
-  echo "alb      $LB (no listeners)"
+  echo "alb      $LB (no listeners; flagged once it is 7 days old)"
 fi
 
 if $WITH_RDS; then
@@ -67,7 +69,18 @@ if $WITH_RDS; then
     --db-instance-class db.t4g.micro --engine postgres --allocated-storage 20 \
     --master-username demo --manage-master-user-password --no-publicly-accessible \
     --backup-retention-period 0 --tags Key=Project,Value=waste-hunter-demo >/dev/null
-  echo "rds      waste-hunter-demo-db (creating; delete within 1 hour)"
+  echo "rds      waste-hunter-demo-db (creating, then stopping; this takes a while)"
+  aws rds wait db-instance-available --db-instance-identifier waste-hunter-demo-db
+  aws rds stop-db-instance --db-instance-identifier waste-hunter-demo-db >/dev/null
+  # The CLI has no waiter for "stopped".
+  for _ in $(seq 60); do
+    STATUS=$(aws rds describe-db-instances --db-instance-identifier waste-hunter-demo-db \
+      --query 'DBInstances[0].DBInstanceStatus' --output text)
+    [ "$STATUS" = stopped ] && break
+    sleep 15
+  done
+  echo "rds      waste-hunter-demo-db is $STATUS (AWS restarts it after 7 days)"
+  [ "$STATUS" = stopped ] || { echo "Not stopped yet: wait before starting a run" >&2; exit 1; }
 fi
 
 echo "Seeded. Trigger a run, then: scripts/teardown_demo_waste.sh"

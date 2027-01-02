@@ -153,10 +153,10 @@ Reports and the run table have Retain policies; avoid destroying evidence during
 | Pre-traffic hook failure (CodeDeploy deployment `Failed`, stack update rolled back) | The new version failed its fixture invocation | Logs of `CodeDeployHook_<stack>-PreTraffic`; fix forward, nothing reached traffic |
 | `ExecutionFailureAlarm` | A Step Functions execution failed | Smoke-test job summary or execution history; manifest in S3 |
 | `DeliveryAlarm` | The email could not be published | `delivery.json` for the run; SNS topic policy and subscriptions |
-| `FailureAlarm`, `PartialAlarm`, `MissingCompletionAlarm` (prod) | Run outcome alarms | See "Partial and failed runs" above |
+| `FailureAlarm`, `PartialAlarm`, `MissingCompletionAlarm` | Run outcome alarms | See "Partial and failed runs" above |
 
-Staging keeps only the canary/rollback alarms, `ExecutionFailureAlarm` and
-`SummaryFallbackAlarm` (`EnableAlarms=false`).
+Staging runs the same alarms and weekly schedule as prod. `EnableAlarms=false` keeps only the
+canary/rollback alarms, `ExecutionFailureAlarm` and `SummaryFallbackAlarm`.
 
 ## Deployments and manual rollback
 
@@ -209,9 +209,36 @@ redeploy `infra/bootstrap.yaml` by hand with the new `GitHubRepo`. To revoke CI 
 once, delete the deploy role's trust statement (or the role) in IAM; nothing else depends
 on it. GitHub's OIDC thumbprints are no longer used for validation by AWS but stay listed.
 
+## First staging update to SummaryMode (one-off)
+
+The January staging stack has a pre-traffic hook that accepts only an AI summary. Update the hook
+alone first, or it may reject the new version:
+
+1. `sam build`, then `python scripts/stage_hook_update.py --stack waste-hunter-staging --region ap-south-1`.
+   It creates a change set and deletes it again if anything but the hook and its role would change.
+2. Run the `execute-change-set` command it prints, wait for `UPDATE_COMPLETE`, and compare the
+   function's `CodeSha256` with the printed hash.
+3. Deploy the application through the pipeline. Until that first deploy succeeds, the old code is
+   in the SAM-managed bucket, which `waste-hunter-cfn-exec` cannot read, so a rollback could get
+   stuck. Give the role temporary `s3:GetObject` on that bucket and remove it afterwards.
+
+The bootstrap roles have fixed names and cover one region. A stack in a second region is deployed
+with admin credentials and does not qualify the deployment role.
+
+## Health alarm drill
+
+With `EnableAlarms=true` and a confirmed health subscription, publish one `RunsFailed` datapoint
+in namespace `AWSWasteHunter` with dimensions `Service=waste-hunter,Deployment=<stack>`.
+`FailureAlarm` should go to `ALARM`, send an email and return to `OK`. This proves the alarm
+route, not a real failure. It does not prove `MissingCompletionAlarm`, which needs eight days.
+
 ## Demo day teardown
 
 `scripts/seed_demo_waste.sh` tags everything `Project=waste-hunter-demo`. The same day, run
 `scripts/teardown_demo_waste.sh` (idempotent; exits 1 if anything tagged remains), then
 check EC2 -> Volumes, Elastic IPs and Snapshots by hand. RDS can take several minutes to
 finish deleting.
+
+`--with-rds` adds a stopped database, which is flagged the same day but has no price unless
+`RDS_STORAGE` is configured, so expect a `partial` run. `--with-elb` adds a load balancer with
+no listeners. It is flagged only once it is 7 days old; a same-day run just proves it is read.

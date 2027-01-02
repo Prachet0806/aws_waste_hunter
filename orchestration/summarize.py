@@ -240,6 +240,9 @@ def generate(rows, attribution, client, model_id):
 
 def handler(event, context):
     bind_log_context(run_id=event.get("run_id"), account_id=event.get("account_id"))
+    mode = os.getenv("SUMMARY_MODE", "bedrock")
+    if mode not in ("bedrock", "deterministic"):
+        raise ValueError(f"Unknown SUMMARY_MODE: {mode!r}")
     if not event.get("resources"):
         suppressed = event.get("suppressed_resources", 0)
         return {
@@ -254,6 +257,13 @@ def handler(event, context):
     rows = ranked_findings(s3, event)
     if not rows:
         raise SummaryValidationError("report lists resources but findings.json has none")
+    if mode == "deterministic":
+        return {
+            "source": "deterministic",
+            "headline": f"{len(rows)} to review. The order comes from fixed rules; AI summaries are off.",
+            "top_actions": [],
+            "risks": [],
+        }
     model_id = os.environ["BEDROCK_MODEL_ID"]
     summary, usage = generate(rows, load_attribution(s3, event), get_client("bedrock-runtime", config=CLIENT_CONFIG), model_id)
     emit(

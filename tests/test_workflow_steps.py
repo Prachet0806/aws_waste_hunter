@@ -207,6 +207,21 @@ def test_empty_findings_make_no_bedrock_call(monkeypatch):
     assert "all 2 findings are suppressed" in out["headline"]
 
 
+def test_deterministic_mode_never_creates_a_bedrock_client(monkeypatch):
+    s3 = FakeS3({BASE + "/findings.json": {"findings": rows("small")}})
+
+    def client(service, config=None):
+        assert service == "s3"
+        return s3
+    monkeypatch.setattr(summarize, "get_client", client)
+    monkeypatch.setenv("SUMMARY_MODE", "deterministic")
+    out = summarize.handler({**RESULT, "resources": 3}, None)
+    assert out["source"] == "deterministic" and out["headline"].startswith(f"{len(rows('small'))} to review")
+    monkeypatch.setenv("SUMMARY_MODE", "off")
+    with pytest.raises(ValueError, match="SUMMARY_MODE"):
+        summarize.handler({**RESULT, "resources": 3}, None)
+
+
 def test_handler_emits_token_metrics(monkeypatch, capsys):
     monkeypatch.setenv("BEDROCK_MODEL_ID", "global.anthropic.claude-haiku-5-5")
     client = boto3.client("bedrock-runtime", region_name="ap-south-1")
@@ -496,6 +511,47 @@ def test_hook_checks_attribute_and_tolerates_only_model_noise():
     for name, error in (("Summarize", "AccessDeniedException"), ("Attribute", "ThrottlingException")):
         with pytest.raises(pre_traffic_hook.HookCheckFailed, match=error):
             pre_traffic_hook.check(f"s-{name}Function", {}, payload({"errorType": error}, "Unhandled"))
+
+
+def test_hook_holds_the_summary_to_its_configured_mode():
+    def check(out, mode, error=None):
+        return pre_traffic_hook.check("s-SummarizeFunction", {}, payload(out, error), mode)
+    check({"source": "deterministic", "headline": "h"}, "deterministic")
+    for out, mode, error in (
+        ({"source": "deterministic", "headline": "h"}, "bedrock", None),
+        ({"source": "llm", "headline": "h"}, "deterministic", None),
+        ({"source": "deterministic"}, "deterministic", None),
+        ({"source": "deterministic", "headline": "h"}, "typo", None),
+        ({"errorType": "SummaryValidationError"}, "deterministic", "Unhandled"),
+    ):
+        with pytest.raises(pre_traffic_hook.HookCheckFailed):
+            check(out, mode, error)
+
+
+@pytest.mark.parametrize("variables, source, status", [
+    ({"SUMMARY_MODE": "deterministic"}, "deterministic", "Succeeded"),
+    ({"SUMMARY_MODE": "bedrock"}, "deterministic", "Failed"),
+    ({}, "llm", "Succeeded"),
+])
+def test_hook_reads_the_mode_from_the_version_under_test(monkeypatch, static_pricing, variables, source, status):
+    codedeploy, lamb = Mock(), Mock()
+    spec = JSON_SPEC.replace("ScannerFunction", "SummarizeFunction")
+    codedeploy.get_deployment.return_value = {"deploymentInfo": {"revision": {"appSpecContent": {"content": spec}}}}
+    lamb.get_function_configuration.return_value = {"Environment": {"Variables": variables}}
+    lamb.invoke.return_value = payload({"source": source, "headline": "h"})
+    monkeypatch.setattr(pre_traffic_hook, "get_client", lambda s, config=None: codedeploy if s == "codedeploy" else lamb)
+    monkeypatch.setattr(pre_traffic_hook, "archive_json", lambda value, key: None)
+    ctx = SimpleNamespace(invoked_function_arn="arn:aws:lambda:ap-south-1:123456789012:function:hook")
+    out = pre_traffic_hook.handler({"DeploymentId": "d-1", "LifecycleEventHookExecutionId": "h-1"}, ctx)
+    assert out["status"] == status
+    assert lamb.get_function_configuration.call_args.kwargs["Qualifier"] == "4"
+
+
+def test_deterministic_summary_does_not_trip_the_fallback_alarm(monkeypatch, capsys):
+    ev = {**FINAL, "summary": {"value": {"source": "deterministic", "headline": "3 to review."}}}
+    result, sent, _, _ = deliver_with(monkeypatch, ev)
+    assert "3 to review." in sent[0] and result["summary_source"] == "deterministic"
+    assert "SummaryOutcome" not in capsys.readouterr().out
 
 
 def payload(obj, error=None):
